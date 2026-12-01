@@ -329,8 +329,9 @@ body {
 /* ── Space for the bottom nav and chat button ─────────────────────────── */
 
 /* The page must be able to scroll its last row clear of the fixed bottom nav and, above it,
-   the chat button. Written here (not as a Tailwind pb-*) so sm:p-6 cannot override it. */
-.app-main {
+   the chat button. The selector is main.app-main on purpose: Tailwind emits sm:/lg: utilities after
+   this file's rules, so a plain .app-main would lose to sm:p-6 and lg:p-8. */
+main.app-main {
   padding-bottom: calc(10rem + env(safe-area-inset-bottom, 0px));
 }
 
@@ -350,13 +351,13 @@ body {
 }
 
 @media (min-width: 1024px) {
-  .app-main {
+  main.app-main {
     padding-bottom: 6rem;
   }
 }
 
 @media print {
-  .app-main {
+  main.app-main {
     padding-bottom: 0;
   }
 }

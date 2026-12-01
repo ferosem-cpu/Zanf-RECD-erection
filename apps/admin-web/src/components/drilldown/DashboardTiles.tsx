@@ -40,7 +40,7 @@ function BarRow({ href, label, count, max, color, testId }: { href: string; labe
   return (
     <li>
       <Link href={href} className="drill-row" data-testid={testId} aria-label={`${label}: ${count}`}>
-        <span className="w-28 shrink-0 truncate text-xs text-gray-600">{label}</span>
+        <span className="w-28 shrink-0 text-xs leading-tight text-gray-600">{label}</span>
         <span className="drill-track">
           <span className="drill-fill" style={{ width: `${max ? (count / max) * 100 : 0}%`, background: color }} />
         </span>

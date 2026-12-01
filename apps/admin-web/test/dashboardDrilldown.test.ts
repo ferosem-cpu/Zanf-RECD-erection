@@ -109,7 +109,8 @@ test("empty lists say so", () => {
 test("page padding and chat button position keep content clear of the bottom nav", () => {
   const src = (p: string) => fs.readFileSync(path.join(__dirname, "../src", p), "utf8").replaceAll("\r\n", "\n");
   const css = src("app/globals.css");
-  assert.match(css, /\.app-main \{\n  padding-bottom: calc\(10rem \+ env\(safe-area-inset-bottom/);
+  // main.app-main, not .app-main: it must outrank Tailwind's later sm:p-6 / lg:p-8.
+  assert.match(css, /^main\.app-main \{\n  padding-bottom: calc\(10rem \+ env\(safe-area-inset-bottom/m);
   assert.match(css, /@media \(max-width: 1023px\) \{\n  \.bottom-nav ~ \.chat-fab \{\n    bottom: calc\(5\.25rem/);
   assert.match(src("components/AuthGuard.tsx"), /<main className="app-main /);
   assert.doesNotMatch(src("components/AuthGuard.tsx"), /pb-24/);
