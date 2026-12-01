@@ -519,6 +519,25 @@ model SiteStageEvent {
   createdById       String
   createdBy         User            @relation(fields: [createdById], references: [id])
   createdAt         DateTime        @default(now())
+  voiceNote         SiteStageEventVoice?
+}
+
+/// Set when a status update was spoken: the original recording and the native-language transcript.
+/// Staff only - never exposed to customers (their timeline shows only the confirmed English comment).
+model SiteStageEventVoice {
+  id               String         @id @default(cuid())
+  stageEventId     String         @unique
+  stageEvent       SiteStageEvent @relation(fields: [stageEventId], references: [id], onDelete: Cascade)
+  /// ml | ta | kn | hi | en | other
+  language         String
+  nativeText       String
+  /// The machine translation before the worker edited it.
+  englishDraft     String
+  /// "drive:<fileId>" in the company Google Drive.
+  audioStoragePath String
+  audioSha256      String         @unique
+  mimeType         String
+  createdAt        DateTime       @default(now())
 }
 
 // ---------------------------------------------------------------------------

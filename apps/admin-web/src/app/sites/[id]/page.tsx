@@ -7,6 +7,9 @@ import { PortalSiteInfo, type PortalSiteFields } from "@/components/PortalSiteIn
 import { SiteLocationSelect } from "@/components/SiteLocationSelect";
 import { useAuth } from "@/components/AuthContext";
 import { SiteCostsSection } from "@/components/SiteCostsSection";
+import VoiceStatus from "@/components/VoiceStatus";
+import VoiceNoteInfo, { type VoiceNote } from "@/components/VoiceNoteInfo";
+import { confirmBody, type VoiceDraft } from "@/lib/voiceStatus";
 
 interface Lookup {
   id: string;
@@ -133,6 +136,9 @@ export default function SiteDetailPage() {
   const [statusId, setStatusId] = useState("");
   const [comment, setComment] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  // Set while the form holds an unconfirmed voice note; submitting then saves the recording with it.
+  const [voiceDraft, setVoiceDraft] = useState<VoiceDraft | null>(null);
+  const [voiceNotes, setVoiceNotes] = useState<VoiceNote[]>([]);
 
   // Exhaust confirm
   const [exhaustType, setExhaustType] = useState(EXHAUST_OPTIONS[0].value);
@@ -188,6 +194,8 @@ export default function SiteDetailPage() {
     try {
       const detail = await api<SiteDetail>(`/sites/${id}`);
       setSite(detail);
+      // Optional extra: the page still works if this call fails (customers are refused it).
+      api<VoiceNote[]>(`/sites/${id}/voice-notes`).then(setVoiceNotes).catch(() => {});
       setStageId((prev) => prev || detail.currentStage.id);
       setAssignVendorId((prev) => prev || detail.vendor?.id || "");
       setLocAddress((prev) => prev || detail.address || "");
@@ -237,10 +245,19 @@ export default function SiteDetailPage() {
     setSubmitting(true);
     setError(null);
     try {
-      await api(`/sites/${id}/stage-events`, {
-        method: "POST",
-        body: JSON.stringify({ stageDefinitionId: stageId, statusOptionId: statusId, comment }),
-      });
+      if (voiceDraft) {
+        await api(`/sites/${id}/voice-status`, {
+          method: "POST",
+          body: JSON.stringify(confirmBody({ stageId, statusId, comment }, voiceDraft)),
+          timeoutMs: 90_000,
+        });
+        setVoiceDraft(null);
+      } else {
+        await api(`/sites/${id}/stage-events`, {
+          method: "POST",
+          body: JSON.stringify({ stageDefinitionId: stageId, statusOptionId: statusId, comment }),
+        });
+      }
       setComment("");
       flash("Update posted.");
       await load();
@@ -927,6 +944,17 @@ export default function SiteDetailPage() {
       {canEdit && (
         <section className="card p-5 space-y-4">
           <h2 className="text-sm font-semibold">Post a status update</h2>
+          <VoiceStatus
+            siteId={id}
+            form={{ stageId, statusId, comment }}
+            draft={voiceDraft}
+            onTranscribed={(next, draft) => { setStageId(next.stageId); setStatusId(next.statusId); setComment(next.comment); setVoiceDraft(draft); }}
+            onDiscard={() => {
+              if (!voiceDraft) return;
+              setStageId(voiceDraft.before.stageId); setStatusId(voiceDraft.before.statusId); setComment(voiceDraft.before.comment);
+              setVoiceDraft(null);
+            }}
+          />
           <form onSubmit={submitUpdate} className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -966,7 +994,7 @@ export default function SiteDetailPage() {
               />
             </div>
             <button type="submit" disabled={submitting} className="btn-primary px-4 py-2 text-sm">
-              {submitting ? "Posting…" : "Post update"}
+              {submitting ? "Posting…" : voiceDraft ? "Confirm and post" : "Post update"}
             </button>
           </form>
         </section>
@@ -1042,6 +1070,7 @@ export default function SiteDetailPage() {
                 {e.stageDefinition.label} - {e.statusOption.label}
               </div>
               <div className="text-gray-600">{e.comment}</div>
+              {voiceNotes.filter((n) => n.stageEventId === e.id).map((n) => <VoiceNoteInfo key={n.id} siteId={site.id} note={n} onError={setError} />)}
               <div className="mt-1 text-xs text-gray-400">
                 {e.createdBy.name} · {new Date(e.createdAt).toLocaleString()}
               </div>

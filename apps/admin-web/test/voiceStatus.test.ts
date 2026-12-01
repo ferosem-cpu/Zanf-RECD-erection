@@ -1,0 +1,46 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { applyTranscription, confirmBody, languageLabel, pickRecordingType, type Transcription } from "../src/lib/voiceStatus";
+
+const form = { stageId: "st-1", statusId: "so-1", comment: "" };
+const audio = { base64: "QUJD", mimeType: "audio/webm" };
+const t: Transcription = {
+  language: "ml", nativeText: "പൈപ്പ് ഘടിപ്പിച്ചു", english: "Pipe fixed.", voiceToken: "tok",
+  suggestion: { stageDefinitionId: "st-2", statusOptionId: null },
+};
+
+test("transcription fills the English comment and only the suggested fields, keeping the native text", () => {
+  const r = applyTranscription(form, t, audio);
+  assert.deepEqual(r.form, { stageId: "st-2", statusId: "so-1", comment: "Pipe fixed." });
+  assert.deepEqual(r.draft.suggested, { stage: true, status: false });
+  assert.equal(r.draft.nativeText, t.nativeText);
+});
+
+test("no suggestion leaves stage and status alone", () => {
+  const r = applyTranscription(form, { ...t, suggestion: { stageDefinitionId: null, statusOptionId: null } }, audio);
+  assert.deepEqual(r.form, { ...form, comment: "Pipe fixed." });
+  assert.deepEqual(r.draft.suggested, { stage: false, status: false });
+});
+
+test("discard / re-record go back to the values from before the voice note", () => {
+  const first = applyTranscription(form, t, audio);
+  assert.deepEqual(first.draft.before, form);
+  const again = applyTranscription(first.draft.before, { ...t, english: "Second take.", suggestion: { stageDefinitionId: null, statusOptionId: null } }, audio);
+  assert.deepEqual(again.form, { stageId: "st-1", statusId: "so-1", comment: "Second take." });
+});
+
+test("confirm sends the edited form together with the recording that was transcribed", () => {
+  const r = applyTranscription(form, t, audio);
+  assert.deepEqual(confirmBody({ ...r.form, comment: "  Pipe fixed, cladding pending.  ", stageId: "st-1" }, r.draft), {
+    stageDefinitionId: "st-1", statusOptionId: "so-1", comment: "Pipe fixed, cladding pending.",
+    audioBase64: "QUJD", mimeType: "audio/webm", voiceToken: "tok",
+  });
+});
+
+test("recording format per browser, and language names", () => {
+  assert.equal(pickRecordingType(() => true), "audio/webm;codecs=opus");
+  assert.equal(pickRecordingType((x) => x === "audio/mp4"), "audio/mp4");
+  assert.equal(pickRecordingType(() => false), undefined);
+  assert.match(languageLabel("kn"), /Kannada/);
+  assert.equal(languageLabel("other"), "Other language");
+});

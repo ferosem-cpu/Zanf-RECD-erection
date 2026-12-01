@@ -35,6 +35,7 @@ import { agentConversationsRouter } from "./routes/agentConversations";
 import { agentCronRouter } from "./routes/agentCron";
 import { backupRouter } from "./routes/backup";
 import { portalRouter } from "./routes/portal";
+import { voiceStatusRouter } from "./services/voiceStatusProd";
 
 const app = express();
 
@@ -69,6 +70,7 @@ app.use("/orders", ordersRouter);
 app.use("/customers", customersRouter);
 app.use("/products", productsRouter);
 app.use("/vendors", vendorsRouter);
+app.use("/sites", voiceStatusRouter);
 app.use("/sites", sitesRouter);
 app.use("/complaints", complaintsRouter);
 app.use("/pending-actions", pendingActionsRouter);
