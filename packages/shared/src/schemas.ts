@@ -105,6 +105,22 @@ export const createStageEventSchema = z.object({
   reopen: z.boolean().optional(),
 });
 
+/** Spoken languages offered by the voice status button ("auto" = let the service detect). */
+export const VOICE_LANGUAGES = ["ml", "ta", "kn", "hi", "en"] as const;
+export type VoiceLanguage = (typeof VOICE_LANGUAGES)[number];
+
+/** Confirm step of a spoken update: the checked English comment plus the same recording that was transcribed. */
+export const confirmVoiceStatusSchema = z.object({
+  stageDefinitionId: z.string(),
+  statusOptionId: z.string(),
+  comment: z.string().trim().min(1, "Comment is required").max(4000),
+  audioBase64: z.string().min(1).max(3_400_000),
+  mimeType: z.string().max(100),
+  voiceToken: z.string().max(40_000),
+  /** Explicitly reopen a stage that is already Done (or move the site back to an earlier stage). */
+  reopen: z.boolean().optional(),
+});
+
 export const confirmExhaustHookupSchema = z.object({
   confirmedExhaustHookupType: z.string(),
   matchesPlan: z.boolean(),

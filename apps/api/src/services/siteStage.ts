@@ -28,6 +28,15 @@ export interface StageEventInput {
   photoUrl?: string | null;
   userId: string;
   reopen?: boolean;
+  /** Spoken note, written in the same transaction as the stage event. */
+  voice?: {
+    language: string;
+    nativeText: string;
+    englishDraft: string;
+    audioStoragePath: string;
+    audioSha256: string;
+    mimeType: string;
+  };
 }
 
 export type StageDecision =
@@ -105,6 +114,9 @@ export async function recordStageEvent(db: PrismaClient, input: StageEventInput)
       },
       include: { stageDefinition: true, statusOption: true },
     });
+    if (input.voice) {
+      await tx.siteStageEventVoice.create({ data: { stageEventId: event.id, ...input.voice } });
+    }
     // Always touch the site so "Last update" reflects the note, but only move the stage forward
     // (or back on an explicit reopen).
     await tx.site.update({

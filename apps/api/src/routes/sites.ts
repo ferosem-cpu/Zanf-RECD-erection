@@ -19,7 +19,7 @@ import {
   STAGE_KEY,
 } from "@recd/shared";
 import { prisma } from "../lib/prisma";
-import { notifyPortalCustomers } from "../services/portalNotify";
+import { findSiteForStageEvent, notifyStageEvent } from "../services/stageEvents";
 import { authenticate, requirePermission, type AuthenticatedRequest } from "../middleware/auth";
 import { send as sendNotification } from "../services/notifications/notificationService";
 import { asString, asOptionalString } from "../lib/params";
@@ -220,14 +220,7 @@ sitesRouter.post(
     const parsed = createStageEventSchema.safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
-    const site = await prisma.site.findUnique({
-      where: { id: asString(req.params.id) },
-      include: {
-        order: {
-          include: { product: true, lineItems: { include: { product: true } } },
-        },
-      },
-    });
+    const site = await findSiteForStageEvent(asString(req.params.id));
     if (!site) return res.status(404).json({ error: "Site not found" });
     if (req.auth!.vendorId && site.vendorId !== req.auth!.vendorId) return res.status(403).json({ error: "Forbidden" });
 
@@ -242,39 +235,7 @@ sitesRouter.post(
     });
     if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code });
     const event = result.event;
-
-    const customerContact = await prisma.user.findFirst({ where: { customerId: site.order.customerId } });
-    if (customerContact) {
-      const recdUnits = [
-        `${site.order.product.name} (${site.order.product.model})${site.order.quantity > 1 ? ` x${site.order.quantity}` : ""}`,
-        ...site.order.lineItems.map(
-          (li) => `${li.product.name} (${li.product.model})${li.quantity > 1 ? ` x${li.quantity}` : ""}`,
-        ),
-      ];
-      await sendNotification({
-        recipientId: customerContact.id,
-        templateKey: "site_stage_updated",
-        data: {
-          stage: event.stageDefinition.label,
-          status: event.statusOption.label,
-          comment: event.comment,
-          orderNumber: site.order.orderNumber,
-          address: site.address,
-          companyName: site.companyName,
-          recdUnits,
-        },
-      });
-    }
-
-    // Customer Portal: tell the customer's portal users when a site is commissioned (best effort).
-    if (event.stageDefinition.key === STAGE_KEY.COMMISSIONED) {
-      void notifyPortalCustomers(site.order.customerId, {
-        templateKey: "portal_site_commissioned",
-        subject: "Site commissioned: " + (site.companyName ?? site.order.orderNumber),
-        lines: ["Good news: your site " + (site.companyName ?? site.order.orderNumber) + " (order " + site.order.orderNumber + ") has been commissioned."],
-        path: "/sites/" + site.id,
-      }).catch(() => undefined);
-    }
+    await notifyStageEvent(site, event);
 
     res.status(201).json(event);
   },

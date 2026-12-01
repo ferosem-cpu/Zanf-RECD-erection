@@ -47,6 +47,7 @@ test("archived sites take no updates", () => {
 function fakeDb(opts: { latest: string | null; targetSeq: number; archived?: boolean }) {
   const created: any[] = [];
   const updates: any[] = [];
+  const voices: any[] = [];
   let locked = 0;
   const tx: any = {
     $queryRaw: async () => { locked++; return []; },
@@ -58,11 +59,14 @@ function fakeDb(opts: { latest: string | null; targetSeq: number; archived?: boo
     statusOption: { findUnique: async (a: any) => ({ id: a.where.id, key: a.where.id }) },
     siteStageEvent: {
       findFirst: async () => (opts.latest ? { statusOption: { key: opts.latest } } : null),
-      create: async (a: any) => { created.push(a.data); return { ...a.data, stageDefinition: {}, statusOption: {} }; },
+      create: async (a: any) => { created.push(a.data); return { id: "ev1", ...a.data, stageDefinition: {}, statusOption: {} }; },
+    },
+    siteStageEventVoice: {
+      create: async (a: any) => { voices.push(a.data); return a.data; },
     },
   };
   const db: any = { $transaction: async (fn: any) => fn(tx) };
-  return { db, created, updates, lockCount: () => locked };
+  return { db, created, updates, voices, lockCount: () => locked };
 }
 
 test("recordStageEvent: refused update writes nothing", async () => {
@@ -89,6 +93,25 @@ test("recordStageEvent: Done on Commissioned moves/keeps currentStage", async ()
   assert.deepEqual(f.updates[0], { currentStageId: "st" });
 });
 
+
+const sampleVoice = { language: "ta", nativeText: "x", englishDraft: "y", audioStoragePath: "drive:a", audioSha256: "ab", mimeType: "audio/webm" };
+
+test("recordStageEvent: voice note is written in the same transaction when allowed", async () => {
+  const f = fakeDb({ latest: "pending", targetSeq: 11 });
+  const r: any = await recordStageEvent(f.db, { siteId: "s1", stageDefinitionId: "st", statusOptionId: "done", comment: "done", userId: "u", voice: sampleVoice });
+  assert.equal(r.ok, true);
+  assert.equal(f.voices.length, 1);
+  assert.equal(f.voices[0].stageEventId, "ev1");
+  assert.equal(f.voices[0].language, "ta");
+});
+
+test("recordStageEvent: refused update writes no voice note", async () => {
+  const f = fakeDb({ latest: "done", targetSeq: 11 });
+  const r: any = await recordStageEvent(f.db, { siteId: "s1", stageDefinitionId: "st", statusOptionId: "pending", comment: "note", userId: "u", voice: sampleVoice });
+  assert.equal(r.ok, false);
+  assert.equal(f.created.length, 0);
+  assert.equal(f.voices.length, 0);
+});
 test("finished = latest Commissioned or Customer sign-off update is Done", () => {
   assert.equal(isFinished([{ stageKey: "commissioned", statusKey: "done" }]), true);
   assert.equal(isFinished([{ stageKey: "customer_signoff", statusKey: "done" }]), true);
