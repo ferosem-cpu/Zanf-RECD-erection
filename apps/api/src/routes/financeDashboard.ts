@@ -5,8 +5,9 @@ import { prisma } from "../lib/prisma";
 import { authenticate, requirePermission } from "../middleware/auth";
 import { asString, asOptionalString } from "../lib/params";
 import { settledFromAllocations } from "../services/settlement";
-import { splitPayment } from "../services/paymentSplit";
-import { ageingBucket, isPastDue } from "../services/ageing";
+import { ageingBucket } from "../services/ageing";
+import { denyExternalAccounts } from "../middleware/denyExternalAccounts";
+import { openInvoiceRows, openBillRows, receiptRows, expenseRows, sumAmounts, monthStart, monthKey, type FinanceRow } from "../services/financeFigures";
 import { PAYABLE_BILL_STATUSES, billOutstanding } from "../services/payables";
 
 export const financeDashboardRouter = Router();
@@ -22,58 +23,52 @@ const D = (n: number | string | Prisma.Decimal): Prisma.Decimal =>
 // same one recomputeInvoiceSettlement persists onto Invoice.status.
 
 financeDashboardRouter.get("/summary", requirePermission(PERMISSION_KEY.VIEW_FINANCE_DASHBOARD), async (_req, res) => {
-  const zero = new Prisma.Decimal(0);
   const now = new Date();
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const thisMonth = monthStart(now.getFullYear(), now.getMonth());
 
-  // Receivables: issued + partially_paid invoices, net of any ISSUED credit notes against them.
-  const invoices = await prisma.invoice.findMany({
-    where: { docType: INVOICE_DOC_TYPE.TAX_INVOICE, status: { in: [INVOICE_STATUS.ISSUED, INVOICE_STATUS.PARTIALLY_PAID] } },
-    include: {
-      paymentAllocations: { select: { amount: true, payment: { select: { amount: true, tdsAmount: true } } } },
-      creditNotes: { where: { status: CREDIT_NOTE_STATUS.ISSUED }, select: { total: true } },
-    },
-  });
-  let outstandingReceivables = zero;
-  let overdueCount = 0;
-  let overdueValue = zero;
-  for (const inv of invoices) {
-    const paid = settledFromAllocations(inv.paymentAllocations);
-    const cnTotal = inv.creditNotes.reduce((s, cn) => s.plus(D(cn.total)), zero);
-    const netTotal = D(inv.total).minus(cnTotal);
-    const balance = (netTotal.isNegative() ? zero : netTotal).minus(paid);
-    outstandingReceivables = outstandingReceivables.plus(balance);
-    if (isPastDue(inv.dueDate, now)) {
-      overdueCount += 1;
-      overdueValue = overdueValue.plus(balance);
-    }
-  }
-
-  const paymentsReceived = await prisma.paymentReceived.findMany({ where: { receivedDate: { gte: monthStart } } });
-  // Cash only: legacy "TDS Deducted" rows are TDS, not money received (same as tdsAmount).
-  const receivedThisMonth = paymentsReceived.reduce((s, p) => s.plus(splitPayment(p).cash), zero);
-
-  // Shared payables rule (services/payables.ts): verified + approved + partially_paid bills.
-  const bills = await prisma.bill.findMany({
-    where: { status: { in: PAYABLE_BILL_STATUSES } },
-    include: { payments: { select: { amount: true, tdsAmount: true } } },
-  });
-  let outstandingPayables = zero;
-  for (const b of bills) {
-    outstandingPayables = outstandingPayables.plus(D(billOutstanding(b.total, b.payments)));
-  }
-
-  const expensesThisMonth = await prisma.expense.findMany({ where: { expenseDate: { gte: monthStart } } });
-  const expensesSum = expensesThisMonth.reduce((s, e) => s.plus(D(e.amount)), zero);
+  // Each figure is the sum of exactly the rows GET /finance/drilldown lists (services/financeFigures.ts).
+  const invoices = await openInvoiceRows(now);
+  const overdue = invoices.filter((i) => i.overdue);
 
   res.json({
-    outstandingReceivables,
-    outstandingPayables,
-    receivedThisMonth,
-    overdueInvoiceCount: overdueCount,
-    overdueInvoiceValue: overdueValue,
-    expensesThisMonth: expensesSum,
+    outstandingReceivables: sumAmounts(invoices),
+    outstandingPayables: sumAmounts(await openBillRows(now)),
+    receivedThisMonth: sumAmounts(await receiptRows(thisMonth)),
+    overdueInvoiceCount: overdue.length,
+    overdueInvoiceValue: sumAmounts(overdue),
+    expensesThisMonth: sumAmounts(await expenseRows(thisMonth)),
   });
+});
+
+const DRILLDOWN_VIEWS = ["receivables", "payables", "overdue", "received", "expenses"] as const;
+
+/** The records behind one dashboard figure. Read-only; same permission as the dashboard. */
+financeDashboardRouter.get("/drilldown", requirePermission(PERMISSION_KEY.VIEW_FINANCE_DASHBOARD), denyExternalAccounts, async (req, res) => {
+  const view = DRILLDOWN_VIEWS.find((v) => v === asOptionalString(req.query.view));
+  if (!view) return res.status(400).json({ error: "Unknown view" });
+  const month = asOptionalString(req.query.month);
+  if (month !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return res.status(400).json({ error: "month must be YYYY-MM" });
+  const customerId = asOptionalString(req.query.customerId);
+
+  const now = new Date();
+  let rows: FinanceRow[];
+  let period: string | null = null;
+  if (view === "received" || view === "expenses") {
+    // Without ?month this is the "this month" card (no upper bound, like the card);
+    // with it, one bar of the 12-month chart.
+    const from = month ? monthStart(Number(month.slice(0, 4)), Number(month.slice(5)) - 1) : monthStart(now.getFullYear(), now.getMonth());
+    const before = month ? monthStart(from.getFullYear(), from.getMonth() + 1) : undefined;
+    period = monthKey(from);
+    rows = view === "received" ? await receiptRows(from, before) : await expenseRows(from, before);
+    rows = rows.filter((r) => !r.amount.isZero()); // TDS-only receipts carry no cash
+  } else if (view === "payables") {
+    rows = (await openBillRows(now)).filter((r) => !r.amount.isZero());
+  } else {
+    const invoices = await openInvoiceRows(now, view === "receivables" ? customerId : undefined);
+    rows = view === "overdue" ? invoices.filter((r) => r.overdue) : invoices.filter((r) => !r.amount.isZero());
+  }
+
+  res.json({ view, month: period, count: rows.length, total: sumAmounts(rows), rows });
 });
 
 financeDashboardRouter.get("/reports/receivables", requirePermission(PERMISSION_KEY.VIEW_FINANCE_DASHBOARD), async (_req, res) => {
@@ -149,7 +144,6 @@ financeDashboardRouter.get("/reports/gst-summary", requirePermission(PERMISSION_
   });
 
   const rows = new Map<string, any>();
-  const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 
   for (const inv of taxInvoices) {
     const m = monthKey(inv.issueDate);
@@ -180,16 +174,14 @@ financeDashboardRouter.get("/reports/monthly-revenue", requirePermission(PERMISS
   const paymentsByMonth = new Map<string, Prisma.Decimal>();
   const expensesByMonth = new Map<string, Prisma.Decimal>();
 
-  const startMonth = new Date(now.getFullYear(), now.getMonth() - (months - 1), 1);
-  const payments = await prisma.paymentReceived.findMany({ where: { receivedDate: { gte: startMonth } } });
-  for (const p of payments) {
-    const m = `${p.receivedDate.getFullYear()}-${String(p.receivedDate.getMonth() + 1).padStart(2, "0")}`;
-    paymentsByMonth.set(m, (paymentsByMonth.get(m) ?? new Prisma.Decimal(0)).plus(splitPayment(p).cash));
+  const startMonth = monthStart(now.getFullYear(), now.getMonth() - (months - 1));
+  for (const p of await receiptRows(startMonth)) {
+    const m = monthKey(p.date);
+    paymentsByMonth.set(m, (paymentsByMonth.get(m) ?? new Prisma.Decimal(0)).plus(p.amount));
   }
-  const expenses = await prisma.expense.findMany({ where: { expenseDate: { gte: startMonth } } });
-  for (const e of expenses) {
-    const m = `${e.expenseDate.getFullYear()}-${String(e.expenseDate.getMonth() + 1).padStart(2, "0")}`;
-    expensesByMonth.set(m, (expensesByMonth.get(m) ?? new Prisma.Decimal(0)).plus(D(e.amount)));
+  for (const e of await expenseRows(startMonth)) {
+    const m = monthKey(e.date);
+    expensesByMonth.set(m, (expensesByMonth.get(m) ?? new Prisma.Decimal(0)).plus(e.amount));
   }
 
   for (let i = 0; i < months; i++) {
