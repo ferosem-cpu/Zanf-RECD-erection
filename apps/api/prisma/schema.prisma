@@ -1115,6 +1115,13 @@ model Invoice {
   customerPurchaseOrders CustomerPurchaseOrder[]
   creditNotes CreditNote[]
   paymentAllocations PaymentAllocation[]
+
+  /// Invoice archive (Dec 2026): cancelled invoices (by hand) and proformas whose tax invoice is
+  /// fully paid (automatically) leave the Invoices list. Display only - no accounting effect.
+  archivedAt   DateTime?
+  archivedById String?
+
+  @@index([archivedAt])
 }
 
 /// Audit trail for edits made to an invoice after it has already been issued/paid.

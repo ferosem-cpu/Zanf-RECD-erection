@@ -1,6 +1,7 @@
 /** The one way a site status update is written, shared by the typed form (POST /sites/:id/stage-events) and the
  *  voice form (POST /sites/:id/voice-status): the event, the site's current stage, then the customer notices. */
 import { STAGE_KEY } from "@recd/shared";
+import { closeSiteIfPaidSafe } from "./paidSiteClose";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { recordStageEvent } from "./siteStage";
@@ -37,6 +38,7 @@ export async function createStageEvent(siteId: string, data: StageEventInput, us
   if (!result.ok) {
     throw Object.assign(new Error(result.error), { status: result.status, code: result.code });
   }
+  if (result.event.statusOption.key === "done") await closeSiteIfPaidSafe(prisma, siteId, userId);
   return result.event;
 }
 export type CreatedStageEvent = Awaited<ReturnType<typeof createStageEvent>>;

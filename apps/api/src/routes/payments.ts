@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { closeSitesForInvoices } from "../services/paidSiteClose";
 import { Prisma } from "@prisma/client";
 import { PERMISSION_KEY, INVOICE_STATUS, paymentReceivedCreateSchema, paymentAllocationCreateSchema } from "@recd/shared";
 import { prisma } from "../lib/prisma";
@@ -69,6 +70,7 @@ paymentsRouter.post("/", requirePermission(PERMISSION_KEY.RECORD_PAYMENTS), asyn
 
       return created;
     });
+    await closeSitesForInvoices(prisma, invoiceIds, req.auth!.userId);
     res.status(201).json(payment);
   } catch (err) {
     const statusCode = (err as { statusCode?: number }).statusCode;
@@ -145,6 +147,7 @@ paymentsRouter.post(
         }
         return created;
       });
+      await closeSitesForInvoices(prisma, [data.invoiceId], req.auth!.userId);
       res.status(201).json(allocation);
     } catch (err) {
       const statusCode = (err as { statusCode?: number }).statusCode;

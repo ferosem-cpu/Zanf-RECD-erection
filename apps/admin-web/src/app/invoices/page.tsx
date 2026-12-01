@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/apiClient";
 import { useAuth } from "@/components/AuthContext";
+import { invoiceStatusDisplay, type SettledVia } from "@/lib/invoiceDisplay";
 import { formatINR, formatDate, INVOICE_STATUS_LABEL, statusPillClass } from "@/lib/finance";
 import { DataTable } from "@/components/DataTable";
 
@@ -22,6 +23,7 @@ interface InvoiceRow {
   amountPaid: string;
   balance: string;
   overdue: boolean;
+  settledVia?: SettledVia | null;
   customer: { id: string; name: string };
 }
 
@@ -49,6 +51,7 @@ export default function InvoicesPage() {
   const [error, setError] = useState<string | null>(null);
   const [docType, setDocType] = useState("");
   const [status, setStatus] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
 
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -74,6 +77,7 @@ export default function InvoicesPage() {
     const qs = new URLSearchParams();
     if (docType) qs.set("docType", docType);
     if (status) qs.set("status", status);
+    qs.set("archived", showArchived ? "1" : "0");
     const q = qs.toString();
     api<InvoiceRow[]>(`/invoices${q ? "?" + q : ""}`).then(setRows).catch((e) => setError(e instanceof Error ? e.message : "Failed"));
     if (canManage) {
@@ -81,7 +85,7 @@ export default function InvoicesPage() {
       api<Customer[]>("/customers").then(setCustomers).catch(() => {});
     }
   }
-  useEffect(load, [docType, status, canManage]);
+  useEffect(load, [docType, status, canManage, showArchived]);
 
   useEffect(() => {
     if (!form.customerId) {
@@ -164,8 +168,14 @@ export default function InvoicesPage() {
     <div className="space-y-6 max-w-6xl" data-testid="invoices-page">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 print:hidden">
         <div>
-          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight" style={{ color: "var(--text-heading)" }}>Invoices</h1>
-          <p className="mt-1 text-sm text-gray-500">Proforma and tax invoices with payment status.</p>
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight" style={{ color: "var(--text-heading)" }}>
+            {showArchived ? "Archived invoices" : "Invoices"}
+          </h1>
+          <p className="mt-1 text-sm text-gray-500">
+            {showArchived
+              ? "Cancelled invoices and proformas whose tax invoice is fully paid."
+              : "Proforma and tax invoices with payment status."}
+          </p>
         </div>
         {canManage && (
           <button data-testid="invoices-new-button" onClick={() => setOpen(true)} className="btn-primary px-4 py-2 text-sm self-start sm:self-auto">
@@ -175,6 +185,12 @@ export default function InvoicesPage() {
       </div>
 
       <div className="flex flex-wrap gap-2 print:hidden">
+        <div className="inline-flex rounded-lg border border-gray-300 p-0.5 text-sm" role="group" data-testid="invoices-archive-toggle">
+          <button type="button" onClick={() => setShowArchived(false)} aria-pressed={!showArchived}
+            className={`rounded-md px-3 py-1.5 ${!showArchived ? "bg-gray-900 text-white" : "text-gray-700"}`}>Active</button>
+          <button type="button" onClick={() => setShowArchived(true)} aria-pressed={showArchived}
+            className={`rounded-md px-3 py-1.5 ${showArchived ? "bg-gray-900 text-white" : "text-gray-700"}`}>Archived</button>
+        </div>
         <select className="field w-auto" value={docType} onChange={(e) => setDocType(e.target.value)}>
           <option value="">All types</option>
           <option value="proforma">Proforma</option>
@@ -223,10 +239,10 @@ export default function InvoicesPage() {
           {
             key: "status",
             label: "Status",
-            accessor: (r) => INVOICE_STATUS_LABEL[r.status] ?? r.status,
+            accessor: (r) => invoiceStatusDisplay(r).label,
             render: (r) => (
               <>
-                <span className={statusPillClass(r.status)}>{INVOICE_STATUS_LABEL[r.status] ?? r.status}</span>
+                <span className={statusPillClass(invoiceStatusDisplay(r).pill)}>{invoiceStatusDisplay(r).label}</span>
                 {r.overdue && <span className="ml-2 text-xs text-red-600 font-medium">Overdue</span>}
               </>
             ),
@@ -244,7 +260,7 @@ export default function InvoicesPage() {
                 <Link key={r.id} href={`/invoices/${r.id}`} className="data-card block">
                   <div className="flex items-start justify-between gap-3 mb-2">
                     <span className="font-mono text-xs font-semibold text-gray-900">{r.invoiceNumber}</span>
-                    <span className={statusPillClass(r.status)}>{INVOICE_STATUS_LABEL[r.status] ?? r.status}</span>
+                    <span className={statusPillClass(invoiceStatusDisplay(r).pill)}>{invoiceStatusDisplay(r).label}</span>
                   </div>
                   <p className="text-sm font-semibold text-gray-900 truncate">{r.customer.name}</p>
                   <div className="data-card-row"><span className="label">Amount</span><span className="value">{formatINR(r.subtotal)}</span></div>

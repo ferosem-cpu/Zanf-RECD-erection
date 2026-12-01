@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { closeSiteIfPaidSafe } from "../services/paidSiteClose";
 import { z } from "zod";
 import { getFile } from "../lib/portalStorage";
 import {
@@ -236,6 +237,8 @@ sitesRouter.post(
     if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code });
     const event = result.event;
     await notifyStageEvent(site, event);
+    // Commissioned Done on a site whose order is already fully paid -> sign-off + archive.
+    if (event.statusOption.key === "done") await closeSiteIfPaidSafe(prisma, site.id, req.auth!.userId);
 
     res.status(201).json(event);
   },

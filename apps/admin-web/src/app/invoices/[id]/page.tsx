@@ -6,6 +6,7 @@ import { api } from "@/lib/apiClient";
 import { useAuth } from "@/components/AuthContext";
 import Link from "next/link";
 import { formatINR, formatDate, INVOICE_STATUS_LABEL, PAYMENT_METHOD_LABEL, CREDIT_NOTE_REASON_LABEL, statusPillClass } from "@/lib/finance";
+import { invoiceStatusDisplay, orderOptionsFor, type OrderOption, type SettledVia } from "@/lib/invoiceDisplay";
 
 interface LineItem { id: string; description: string; hsnCode?: string | null; quantity: string; unitPrice: string; discountPct: string; taxRatePct: string; lineTotal: string; }
 interface OtherInvoiceAllocation { id: string; invoiceNumber: string; amount: string; }
@@ -46,6 +47,9 @@ interface InvoiceDetail {
   cancelReason?: string | null;
   sourceProforma?: { id: string; invoiceNumber: string; issueDate: string } | null;
   convertedTo?: { id: string; invoiceNumber: string; status: string } | null;
+  settledVia?: SettledVia | null;
+  archivedAt?: string | null;
+  order?: { id: string; orderNumber: string } | null;
   customer: { id: string; name: string };
   lineItems: LineItem[];
   payments: Payment[];
@@ -66,6 +70,10 @@ export default function InvoiceDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [action, setAction] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [orders, setOrders] = useState<OrderOption[]>([]);
+  const [orderPick, setOrderPick] = useState("");
+  const [orderSaving, setOrderSaving] = useState(false);
+  const [orderError, setOrderError] = useState<string | null>(null);
 
   const { id } = useParams<{ id: string }>();
 
@@ -76,6 +84,36 @@ export default function InvoiceDetailPage() {
     if (canManage) api<Customer[]>("/customers").then(setCustomers).catch(() => {});
   }
   useEffect(load, [id, canManage]);
+
+  useEffect(() => {
+    api<OrderOption[]>("/orders").then(setOrders).catch(() => setOrders([]));
+  }, []);
+
+  async function toggleArchive(archive: boolean) {
+    setOrderError(null);
+    try {
+      await api(`/invoices/${id}/${archive ? "archive" : "unarchive"}`, { method: "POST", body: JSON.stringify({}) });
+      setMsg(archive ? "Invoice archived." : "Invoice restored to the Invoices list.");
+      load();
+    } catch (err) {
+      setOrderError(err instanceof Error ? err.message : "Failed to update archive");
+    }
+  }
+
+  async function saveOrder(orderId: string | null) {
+    setOrderSaving(true);
+    setOrderError(null);
+    try {
+      await api(`/invoices/${id}/order`, { method: "PUT", body: JSON.stringify({ orderId }) });
+      setOrderPick("");
+      setMsg(orderId ? "Order linked." : "Order unlinked.");
+      load();
+    } catch (err) {
+      setOrderError(err instanceof Error ? err.message : "Failed to link order");
+    } finally {
+      setOrderSaving(false);
+    }
+  }
 
   // Issue date chosen at issue time (defaults to today) - lets an invoice already raised by
   // hand be re-entered with its real date. The number still comes from the server counter.
@@ -311,12 +349,68 @@ export default function InvoiceDetailPage() {
           )}
         </div>
         <div className="flex items-center gap-2">
-          <span className={statusPillClass(inv.status)}>{INVOICE_STATUS_LABEL[inv.status] ?? inv.status}</span>
+          <span className={statusPillClass(invoiceStatusDisplay(inv).pill)}>{invoiceStatusDisplay(inv).label}</span>
           {inv.overdue && <span className="text-xs text-red-600 font-medium">Overdue</span>}
         </div>
       </div>
 
       {msg && <div className="rounded-lg bg-blue-50 px-4 py-2 text-sm text-blue-700">{msg}</div>}
+
+      {inv.settledVia && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800" data-testid="settled-via">
+          Payments for this proforma are recorded on{" "}
+          <Link href={`/invoices/${inv.settledVia.id}`} className="font-mono underline">{inv.settledVia.invoiceNumber}</Link>. Paid and
+          balance below are taken from that tax invoice.
+        </div>
+      )}
+
+      {canManage && (inv.archivedAt || inv.status === "cancelled" || inv.settledVia?.status === "paid") && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm" data-testid="invoice-archive">
+          <span className="text-gray-700">
+            {inv.archivedAt ? `Archived on ${formatDate(inv.archivedAt)} - hidden from the Invoices list.` : "This invoice can be archived to keep the Invoices list short."}
+          </span>
+          <button type="button" className="rounded-lg border border-gray-300 bg-white px-3 py-1.5" onClick={() => toggleArchive(!inv.archivedAt)}>
+            {inv.archivedAt ? "Unarchive" : "Archive"}
+          </button>
+        </div>
+      )}
+
+      {inv.status !== "cancelled" && (
+        <section className="card p-4 space-y-2" data-testid="invoice-order">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="font-medium">Order / site:</span>
+            {inv.order ? (
+              <span className="font-mono">{orderOptionsFor(orders, inv.customer.id).find((o) => o.id === inv.order!.id)?.label ?? inv.order.orderNumber}</span>
+            ) : (
+              <span className="text-amber-700">Not linked - this invoice will not show on its site.</span>
+            )}
+          </div>
+          {canManage && (
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                className="rounded-lg border border-gray-300 px-2 py-1.5 text-sm max-w-full"
+                value={orderPick}
+                onChange={(e) => setOrderPick(e.target.value)}
+                aria-label="Link to order"
+              >
+                <option value="">{inv.order ? "Change order…" : "Choose the order…"}</option>
+                {orderOptionsFor(orders, inv.customer.id).map((o) => (
+                  <option key={o.id} value={o.id}>{o.label}</option>
+                ))}
+              </select>
+              <button type="button" className="btn-primary px-3 py-1.5 text-sm" disabled={!orderPick || orderSaving} onClick={() => saveOrder(orderPick)}>
+                {orderSaving ? "Saving…" : "Link order"}
+              </button>
+              {inv.order && (
+                <button type="button" className="rounded-lg border border-gray-300 px-3 py-1.5 text-sm" disabled={orderSaving} onClick={() => saveOrder(null)}>
+                  Unlink
+                </button>
+              )}
+            </div>
+          )}
+          {orderError && <p className="text-sm text-red-600">{orderError}</p>}
+        </section>
+      )}
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
         <Kpi label="Total" value={formatINR(inv.total)} />

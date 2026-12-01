@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { closeSitesForInvoices } from "../services/paidSiteClose";
 import { Prisma } from "@prisma/client";
 import {
   PERMISSION_KEY,
@@ -213,6 +214,7 @@ creditNotesRouter.put("/:id", requirePermission(PERMISSION_KEY.MANAGE_CREDIT_NOT
       include: { lineItems: true },
     });
   });
+  await closeSitesForInvoices(prisma, [existing.invoiceId], req.auth!.userId);
   res.json(note);
 });
 
@@ -245,6 +247,7 @@ creditNotesRouter.post("/:id/issue", requirePermission(PERMISSION_KEY.MANAGE_CRE
 
     return issued;
   });
+  await closeSitesForInvoices(prisma, [existing.invoiceId], req.auth!.userId);
   res.json(note);
 });
 
@@ -275,6 +278,7 @@ creditNotesRouter.post("/:id/cancel", requirePermission(PERMISSION_KEY.MANAGE_CR
 
     return cancelled;
   });
+  await closeSitesForInvoices(prisma, [existing.invoiceId], req.auth!.userId);
   res.json(note);
 });
 
@@ -351,6 +355,7 @@ debitNotesRouter.get("/:id", requirePermission(PERMISSION_KEY.MANAGE_CREDIT_NOTE
     include: { supplier: { select: { id: true, name: true } }, bill: { select: { id: true, billNumber: true } } },
   });
   if (!note) return res.status(404).json({ error: "Debit note not found" });
+  await closeSitesForInvoices(prisma, [existing.invoiceId], req.auth!.userId);
   res.json(note);
 });
 
@@ -375,6 +380,7 @@ debitNotesRouter.put("/:id", requirePermission(PERMISSION_KEY.MANAGE_CREDIT_NOTE
       notes: data.notes,
     },
   });
+  await closeSitesForInvoices(prisma, [existing.invoiceId], req.auth!.userId);
   res.json(note);
 });
 

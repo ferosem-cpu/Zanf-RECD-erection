@@ -5,6 +5,7 @@
  * personal chat history like any other user's own data.
  */
 import { Router } from "express";
+import { closeSiteIfPaidSafe } from "../services/paidSiteClose";
 import { recordStageEvent } from "../services/siteStage";
 import { Prisma } from "@prisma/client";
 import { FINANCE_DOC_TYPE, INVOICE_STATUS, BILL_STATUS, BILL_AUDIT_ACTION, CUSTOMER_PO_STATUS, CUSTOMER_PO_AUDIT_ACTION } from "@recd/shared";
@@ -475,6 +476,7 @@ async function executeConfirmedAction(
       });
       if (!result.ok) throw new Error(result.error);
       const event = result.event;
+      if (event.statusOption.key === "done") await closeSiteIfPaidSafe(prisma, site.id, userId);
 
       const customerContact = await prisma.user.findFirst({ where: { customerId: site.order.customerId } });
       if (customerContact) {

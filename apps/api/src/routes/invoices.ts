@@ -1,4 +1,6 @@
 import { Router } from "express";
+import { settledViaTaxInvoice, convertedTargetSelect } from "../services/proformaView";
+import { closeSitesForInvoices } from "../services/paidSiteClose";
 import { Prisma } from "@prisma/client";
 import {
   PERMISSION_KEY,
@@ -37,7 +39,7 @@ async function invoiceSummary(tx: Prisma.TransactionClient, id: string) {
       order: { select: { id: true, orderNumber: true } },
       quotation: { select: { id: true, quoteNumber: true } },
       sourceProforma: { select: { id: true, invoiceNumber: true, issueDate: true } },
-      convertedTo: { select: { id: true, invoiceNumber: true, status: true } },
+      convertedTo: { select: convertedTargetSelect },
       lineItems: { orderBy: { sortOrder: "asc" } },
       // The legacy `payments` relation only shows payments still carrying THIS invoice's id
       // (true for the single-invoice sugar route, not for a payment split across invoices via
@@ -69,6 +71,11 @@ invoicesRouter.get("/", requirePermission(PERMISSION_KEY.MANAGE_INVOICES), async
   if (typeof req.query.docType === "string") where.docType = req.query.docType;
   if (typeof req.query.status === "string") where.status = req.query.status;
   if (typeof req.query.customerId === "string") where.customerId = req.query.customerId;
+  // Invoice archive (cancelled ones, settled proformas): ?archived=0 hides archived invoices (the
+  // Invoices page), ?archived=1 lists only them. Without the flag every invoice is returned, so
+  // reports, payment and credit-note pickers are unchanged.
+  if (req.query.archived === "1") where.archivedAt = { not: null };
+  else if (req.query.archived === "0") where.archivedAt = null;
 
   const invoices = await prisma.invoice.findMany({
     where,
@@ -76,6 +83,7 @@ invoicesRouter.get("/", requirePermission(PERMISSION_KEY.MANAGE_INVOICES), async
       customer: { select: { id: true, name: true } },
       paymentAllocations: { select: { amount: true, payment: { select: { amount: true, tdsAmount: true } } } },
       creditNotes: { where: { status: CREDIT_NOTE_STATUS.ISSUED }, select: { total: true } },
+      convertedTo: { select: convertedTargetSelect },
     },
     // Sort by invoice number (ascending) so the list follows the actual document sequence
     // (0001, 0002, ...) instead of createdAt - invoices entered together in one batch (e.g.
@@ -92,17 +100,22 @@ invoicesRouter.get("/", requirePermission(PERMISSION_KEY.MANAGE_INVOICES), async
     const creditNoteTotal = inv.creditNotes.reduce((s, cn) => s.plus(cn.total), new Prisma.Decimal(0));
     const netTotal = netInvoiceTotal(new Prisma.Decimal(inv.total), creditNoteTotal);
     const balance = netTotal.minus(paid);
+    // A converted proforma is settled through its tax invoice (services/proformaView.ts).
+    const settledVia = inv.docType === INVOICE_DOC_TYPE.PROFORMA ? settledViaTaxInvoice(inv.convertedTo) : null;
     const overdue =
+      !settledVia &&
       (inv.status === INVOICE_STATUS.ISSUED || inv.status === INVOICE_STATUS.PARTIALLY_PAID) &&
       isPastDue(inv.dueDate, now);
     return {
       ...inv,
       invoiceNumber: inv.status === INVOICE_STATUS.DRAFT ? `DRAFT-${inv.id}` : inv.invoiceNumber,
-      amountPaid: paid,
+      amountPaid: settledVia ? settledVia.amountPaid : paid,
       creditNoteTotal,
       netTotal,
-      balance,
+      balance: settledVia ? settledVia.balance : balance,
       overdue,
+      settledVia,
+      convertedTo: inv.convertedTo ? { id: inv.convertedTo.id, invoiceNumber: inv.convertedTo.invoiceNumber, status: inv.convertedTo.status } : null,
       paymentAllocations: undefined,
       creditNotes: undefined,
     };
@@ -173,17 +186,21 @@ invoicesRouter.get("/:id", requirePermission(PERMISSION_KEY.MANAGE_INVOICES), as
   const creditNoteTotal = inv.creditNotes.reduce((s, cn) => s.plus(cn.total), new Prisma.Decimal(0));
   const netTotal = netInvoiceTotal(new Prisma.Decimal(inv.total), creditNoteTotal);
   const now = new Date();
+  const settledVia = inv.docType === INVOICE_DOC_TYPE.PROFORMA ? settledViaTaxInvoice(inv.convertedTo) : null;
   const overdue =
+    !settledVia &&
     (inv.status === INVOICE_STATUS.ISSUED || inv.status === INVOICE_STATUS.PARTIALLY_PAID) &&
     isPastDue(inv.dueDate, now);
   res.json({
     ...inv,
     invoiceNumber: inv.status === INVOICE_STATUS.DRAFT ? `DRAFT-${inv.id}` : inv.invoiceNumber,
-    amountPaid: paid,
+    amountPaid: settledVia ? settledVia.amountPaid : paid,
     creditNoteTotal,
     netTotal,
-    balance: netTotal.minus(paid),
+    balance: settledVia ? settledVia.balance : netTotal.minus(paid),
     overdue,
+    settledVia,
+    convertedTo: inv.convertedTo ? { id: inv.convertedTo.id, invoiceNumber: inv.convertedTo.invoiceNumber, status: inv.convertedTo.status } : null,
     // One row per PaymentAllocation touching this invoice (not per PaymentReceived) - a
     // payment split across several invoices shows up here once, with otherInvoices listing
     // where the rest of it went, so the amount shown always matches what actually settled
@@ -419,6 +436,75 @@ invoicesRouter.post("/:id/convert-to-tax", requirePermission(PERMISSION_KEY.MANA
   }
 });
 
+/**
+ * Link an invoice to an order (or clear it). An invoice reaches its site only through its order,
+ * and the invoice forms never had this field, so invoices raised without an order (e.g. the Ethen
+ * batch converted on 2 Nov) showed "no tax invoice linked" on their site. The order must belong to
+ * the invoice's customer. Linking a paid tax invoice can close its site (paidSiteClose.ts).
+ */
+invoicesRouter.put("/:id/order", requirePermission(PERMISSION_KEY.MANAGE_INVOICES), async (req: AuthenticatedRequest, res) => {
+  const id = asString(req.params.id);
+  const raw = req.body?.orderId;
+  if (raw !== null && (typeof raw !== "string" || raw.length === 0)) {
+    return res.status(400).json({ error: "orderId must be an order id or null" });
+  }
+  const invoice = await prisma.invoice.findUnique({
+    where: { id },
+    select: { id: true, customerId: true, status: true, orderId: true, order: { select: { orderNumber: true } } },
+  });
+  if (!invoice) return res.status(404).json({ error: "Invoice not found" });
+  if (invoice.status === INVOICE_STATUS.CANCELLED) return res.status(400).json({ error: "A cancelled invoice cannot be changed" });
+  let orderNumber: string | null = null;
+  if (raw !== null) {
+    const order = await prisma.order.findUnique({ where: { id: raw }, select: { id: true, customerId: true, orderNumber: true } });
+    if (!order) return res.status(404).json({ error: "Order not found" });
+    if (order.customerId !== invoice.customerId) return res.status(400).json({ error: "That order belongs to a different customer" });
+    orderNumber = order.orderNumber;
+  }
+  if ((invoice.orderId ?? null) === (raw ?? null)) return res.json({ id, orderId: invoice.orderId, orderNumber });
+  await prisma.$transaction(async (tx) => {
+    await tx.invoice.update({ where: { id }, data: { orderId: raw } });
+    if (invoice.status !== INVOICE_STATUS.DRAFT) {
+      await tx.invoiceEditLog.create({
+        data: {
+          invoiceId: id,
+          editedById: req.auth!.userId,
+          summary: `Order: ${invoice.order?.orderNumber ?? "none"} -> ${orderNumber ?? "none"}`,
+        },
+      });
+    }
+  });
+  if (raw !== null) await closeSitesForInvoices(prisma, [id], req.auth!.userId);
+  res.json({ id, orderId: raw, orderNumber });
+});
+
+/** Archive an invoice: a cancelled invoice, or a proforma whose tax invoice is fully paid. */
+invoicesRouter.post("/:id/archive", requirePermission(PERMISSION_KEY.MANAGE_INVOICES), async (req: AuthenticatedRequest, res) => {
+  const id = asString(req.params.id);
+  const inv = await prisma.invoice.findUnique({
+    where: { id },
+    select: { id: true, docType: true, status: true, archivedAt: true, convertedTo: { select: convertedTargetSelect } },
+  });
+  if (!inv) return res.status(404).json({ error: "Invoice not found" });
+  if (inv.archivedAt) return res.status(409).json({ error: "This invoice is already archived." });
+  const settled = inv.docType === INVOICE_DOC_TYPE.PROFORMA ? settledViaTaxInvoice(inv.convertedTo) : null;
+  const allowed = inv.status === INVOICE_STATUS.CANCELLED || (settled != null && settled.status === INVOICE_STATUS.PAID);
+  if (!allowed) {
+    return res.status(409).json({ error: "Only a cancelled invoice, or a proforma whose tax invoice is fully paid, can be archived." });
+  }
+  const updated = await prisma.invoice.update({ where: { id }, data: { archivedAt: new Date(), archivedById: req.auth!.userId }, select: { id: true, archivedAt: true } });
+  res.json(updated);
+});
+
+invoicesRouter.post("/:id/unarchive", requirePermission(PERMISSION_KEY.MANAGE_INVOICES), async (req: AuthenticatedRequest, res) => {
+  const id = asString(req.params.id);
+  const inv = await prisma.invoice.findUnique({ where: { id }, select: { id: true, archivedAt: true } });
+  if (!inv) return res.status(404).json({ error: "Invoice not found" });
+  if (!inv.archivedAt) return res.status(409).json({ error: "This invoice is not archived." });
+  const updated = await prisma.invoice.update({ where: { id }, data: { archivedAt: null, archivedById: null }, select: { id: true, archivedAt: true } });
+  res.json(updated);
+});
+
 invoicesRouter.post("/:id/issue", requirePermission(PERMISSION_KEY.MANAGE_INVOICES), async (req: AuthenticatedRequest, res) => {
   const id = asString(req.params.id);
   const existing = await prisma.invoice.findUnique({ where: { id } });
@@ -613,6 +699,8 @@ invoicesRouter.post(
       }
       return updated;
     });
+    // Fully paid + commissioned -> Customer sign-off Done + archive (services/paidSiteClose.ts).
+    await closeSitesForInvoices(prisma, [invoice.id], req.auth!.userId);
     res.status(201).json(invoice);
   },
 );
@@ -711,6 +799,7 @@ invoicesRouter.put(
 
       return updatedInvoice;
     });
+    await closeSitesForInvoices(prisma, [id], req.auth!.userId);
     res.json(updated);
   },
 );
