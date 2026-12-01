@@ -6,9 +6,15 @@
 export const CONNECTIONS = { key1: "voice-sarvam-key-1", key2: "voice-sarvam-key-2", callback: "voice-callback-secret" };
 // Dot form only: the bracket form resolves to an empty string (checked 1 Dec 2026).
 const connection = (id) => "{{connections." + id + ".secret_text}}";
-/** The English call. Change here to use /speech-to-text with mode=translate instead. */
-export const TRANSLATE = { url: "https://api.sarvam.ai/speech-to-text-translate", fields: {} };
-export const TRANSCRIBE = { url: "https://api.sarvam.ai/speech-to-text", fields: { language_code: "{{trigger['body']['languageCode']}}" } };
+// Both calls auto-detect the language: no language_code is sent.
+const STT = "https://api.sarvam.ai/speech-to-text";
+/** Trade words Sarvam v4 should expect (keyterm prompting: at most 50 terms of 64 characters). Without them the Tamil
+ *  "cladding" has been heard as "clotting". */
+export const KEYTERMS = ["cladding", "RECD", "DG", "exhaust", "silencer", "DG set", "exhaust pipe", "insulation", "scaffolding", "flange", "bellows", "ducting", "commissioning"];
+/** English: v4 translate mode (keyterms are v4 only). */
+export const TRANSLATE = { url: STT, fields: { model: "saaras:v4", mode: "translate", keyterms: JSON.stringify(KEYTERMS) } };
+/** The words as spoken, in the spoken language. */
+export const TRANSCRIBE = { url: STT, fields: { model: "saaras:v4", mode: "transcribe" } };
 export const RETRY_STATUSES = [401, 402, 403, 429];
 const body = (key) => "{{trigger['body']['" + key + "']}}";
 

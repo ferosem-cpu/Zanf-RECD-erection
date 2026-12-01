@@ -6,7 +6,7 @@
  *  The flow's callback is a separate router (/voice-flow) with its own authentication. */
 import crypto from "node:crypto";
 import express, { Router, type ErrorRequestHandler, type RequestHandler, type Response } from "express";
-import { confirmVoiceStatusSchema, PERMISSION_KEY, VOICE_LANGUAGES, type VoiceLanguage } from "@recd/shared";
+import { confirmVoiceStatusSchema, PERMISSION_KEY } from "@recd/shared";
 import { requirePermission, type AuthenticatedRequest } from "../middleware/auth";
 import { asString } from "../lib/params";
 import type { CreatedStageEvent, SiteForStageEvent, StageEventInput, VoiceNoteInput } from "../services/stageEvents";
@@ -85,9 +85,6 @@ export function createVoiceStatusRouter(deps: VoiceStatusDeps): Router {
       const type = audioType(req.headers["content-type"]);
       const audio = req.body as unknown;
       if (!type || !Buffer.isBuffer(audio) || audio.length === 0) return void res.status(415).json({ error: "Send a voice recording (audio)." });
-      const language = typeof req.query.language === "string" ? req.query.language : "";
-      const languageHint = (VOICE_LANGUAGES as readonly string[]).includes(language) ? (language as VoiceLanguage) : null;
-
       if (!deps.flow.configured()) return void res.status(503).json({ error: VOICE_UNAVAILABLE });
 
       const jobId = crypto.randomUUID();
@@ -97,7 +94,7 @@ export function createVoiceStatusRouter(deps: VoiceStatusDeps): Router {
         status: "pending", language: null, nativeText: null, english: null, failureStatus: null, expiresAt: new Date(Date.now() + JOB_TTL_MS),
       });
       try {
-        await deps.flow.send({ jobId, callbackToken, audio, dataUrlType: type.dataUrlType, languageHint });
+        await deps.flow.send({ jobId, callbackToken, audio, dataUrlType: type.dataUrlType });
       } catch (err) {
         console.warn("voice-status: the flow did not accept the recording (" + (err instanceof Error ? err.name : "unknown") + ")");
         await deps.jobs.remove(jobId);

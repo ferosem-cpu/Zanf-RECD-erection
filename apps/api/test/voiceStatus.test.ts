@@ -120,12 +120,11 @@ async function draft(english?: string, native?: string, code?: string, audio: Bu
 }
 
 test("transcribe hands the audio to the flow and answers a job id; the poll is pending until the callback", async () => {
-  const res = await transcribe("s1", {}, "?language=ta");
+  const res = await transcribe();
   assert.equal(res.status, 202);
   const { jobId } = (await res.json()) as { jobId: string };
   assert.equal(sent.length, 1);
   assert.equal(sent[0].jobId, jobId);
-  assert.equal(sent[0].languageHint, "ta");
   assert.equal(sent[0].dataUrlType, "audio/webm");
   assert.deepEqual(sent[0].audio, AUDIO);
   assert.equal((await poll(jobId)).status, 202);
@@ -138,9 +137,9 @@ test("transcribe hands the audio to the flow and answers a job id; the poll is p
   assert.equal(files.size + saved.length + notified, 0);
 });
 
-test("auto language gives no hint; iPhone audio/mp4 is relabelled for the flow", async () => {
-  await transcribe("s1", { "content-type": "audio/mp4" }, "?language=auto");
-  assert.equal(sent[0].languageHint, null);
+test("a ?language= from an old page is ignored; iPhone audio/mp4 is relabelled for the flow", async () => {
+  assert.equal((await transcribe("s1", { "content-type": "audio/mp4" }, "?language=ta")).status, 202);
+  assert.equal("languageHint" in sent[0], false);
   assert.equal(sent[0].dataUrlType, "audio/m-a");
 });
 
@@ -293,11 +292,10 @@ test("the API's webhook call: signed the way Activepieces verifies it, carrying 
   let got: { url: string; headers: Record<string, string>; body: string } | null = null;
   const fake = (async (url: string, init: { headers: Record<string, string>; body: string }) => { got = { url, headers: init.headers, body: init.body }; return new Response("{}"); }) as unknown as typeof fetch;
   const flow = createVoiceFlow(() => ({ webhookUrl: "https://flow.example/hook", secret: "s3", callbackUrl: "https://api.example/voice-flow/callback" }), fake);
-  await flow.send({ jobId: "j1", callbackToken: "t1", audio: AUDIO, dataUrlType: "audio/m-a", languageHint: "ml" });
+  await flow.send({ jobId: "j1", callbackToken: "t1", audio: AUDIO, dataUrlType: "audio/m-a" });
   const call = got!;
   const parsed = JSON.parse(call.body) as Record<string, string>;
-  assert.deepEqual(Object.keys(parsed).sort(), ["audio", "callbackToken", "callbackUrl", "jobId", "languageCode"]);
-  assert.equal(parsed.languageCode, "ml-IN");
+  assert.deepEqual(Object.keys(parsed).sort(), ["audio", "callbackToken", "callbackUrl", "jobId"]);
   assert.equal(parsed.audio, "data:audio/m-a;base64," + AUDIO.toString("base64"));
   // catch_webhook HMAC: hex SHA-256 of the raw body (or of JSON.stringify of the parsed body).
   for (const raw of [call.body, JSON.stringify(parsed)]) assert.equal(call.headers["x-voice-signature"], crypto.createHmac("sha256", "s3").update(raw).digest("hex"));
@@ -310,7 +308,22 @@ test("flow definition: HMAC webhook, Sarvam HTTP steps with second-key fallback,
   const { trigger } = mod.voiceFlowImport({ webhookSecret: "WEBHOOK-SECRET" });
   assert.equal(trigger.settings.input.authType, "hmac");
   const translate = trigger.nextAction, transcribe = translate.nextAction, router = transcribe.nextAction;
-  assert.equal(translate.settings.input.url, "https://api.sarvam.ai/speech-to-text-translate");
+  // English: v4 translate mode with trade words. Native: v4 transcribe mode. Neither is told the language.
+  const fields = (step: { settings: { input: { body: { data: { fieldName: string; fieldType: string; textFieldValue?: string }[] } } } }) =>
+    Object.fromEntries(step.settings.input.body.data.filter((f) => f.fieldType === "text").map((f) => [f.fieldName, f.textFieldValue!]));
+  const [key2Translate, key2Transcribe] = [router.children[0], router.children[0].nextAction];
+  for (const step of [translate, key2Translate]) {
+    assert.equal(step.settings.input.url, "https://api.sarvam.ai/speech-to-text");
+    const { keyterms, ...rest } = fields(step);
+    assert.deepEqual(rest, { model: "saaras:v4", mode: "translate" });
+    const terms = JSON.parse(keyterms) as string[];
+    for (const t of ["cladding", "RECD", "DG", "exhaust", "silencer"]) assert.ok(terms.includes(t), t);
+    assert.ok(terms.length < 50 && terms.every((t) => t.length <= 64));
+  }
+  for (const step of [transcribe, key2Transcribe]) {
+    assert.equal(step.settings.input.url, "https://api.sarvam.ai/speech-to-text");
+    assert.deepEqual(fields(step), { model: "saaras:v4", mode: "transcribe" });
+  }
   assert.equal(translate.settings.input.headers["api-subscription-key"], "{{connections.voice-sarvam-key-1.secret_text}}");
   assert.equal(router.settings.branches[0].conditions.length, 8);
   const [retry, ok] = router.children;

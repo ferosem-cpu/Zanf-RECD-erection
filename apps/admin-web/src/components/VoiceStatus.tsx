@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/apiClient";
-import { applyTranscription, languageLabel, LANGUAGE_CHOICES, MAX_RECORDING_MS, pickRecordingType, waitForTranscription, type FormFields, type Transcription, type VoiceDraft } from "@/lib/voiceStatus";
+import { applyTranscription, languageLabel, MAX_RECORDING_MS, pickRecordingType, transcribePath, waitForTranscription, type FormFields, type Transcription, type VoiceDraft } from "@/lib/voiceStatus";
 
 function toBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -21,7 +21,6 @@ export default function VoiceStatus({ siteId, form, draft, onTranscribed, onDisc
   onTranscribed: (form: FormFields, draft: VoiceDraft) => void;
   onDiscard: () => void;
 }) {
-  const [language, setLanguage] = useState("auto");
   const [phase, setPhase] = useState<"idle" | "recording" | "working">("idle");
   const [error, setError] = useState<string | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
@@ -33,7 +32,6 @@ export default function VoiceStatus({ siteId, form, draft, onTranscribed, onDisc
 
   useEffect(() => {
     alive.current = true;
-    setLanguage(window.localStorage.getItem("voice_language") ?? "auto");
     return () => {
       alive.current = false;
       if (stopTimer.current) clearTimeout(stopTimer.current);
@@ -72,7 +70,7 @@ export default function VoiceStatus({ siteId, form, draft, onTranscribed, onDisc
   async function send(blob: Blob) {
     setPhase("working");
     try {
-      const { jobId } = await api<{ jobId: string }>(`/sites/${siteId}/voice-status/transcribe?language=${language}`, {
+      const { jobId } = await api<{ jobId: string }>(transcribePath(siteId), {
         method: "POST",
         headers: { "Content-Type": blob.type },
         body: blob,
@@ -103,15 +101,6 @@ export default function VoiceStatus({ siteId, form, draft, onTranscribed, onDisc
         >
           {phase === "recording" ? "■ Stop recording" : phase === "working" ? "Translating…" : draft ? "🎤 Record again" : "🎤 Speak the update"}
         </button>
-        <select
-          aria-label="Spoken language"
-          className="rounded-lg border border-gray-300 px-3 py-2 text-sm"
-          value={language}
-          disabled={phase !== "idle"}
-          onChange={(e) => { setLanguage(e.target.value); window.localStorage.setItem("voice_language", e.target.value); }}
-        >
-          {LANGUAGE_CHOICES.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
-        </select>
       </div>
       {phase === "recording" && <p className="text-xs text-red-600">Recording… speak, then press Stop (it stops by itself after 28 seconds).</p>}
       {error && <p role="alert" className="text-xs text-red-600">{error}</p>}

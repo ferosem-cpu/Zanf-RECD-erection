@@ -1,8 +1,8 @@
-/** Voice status updates for field staff: speech (ml/ta/kn/hi/en) -> English draft + native transcript, through the
+/** Voice status updates for field staff: speech (ml/ta/kn/hi/en, always auto-detected) -> English draft + native transcript, through the
  *  Activepieces flow (scripts/voiceFlow.mjs, Sarvam), and the signed "voice token" that carries the result to the
  *  confirm call. No status update or recording is saved until the worker confirms. Audio and transcripts are never logged. */
 import crypto from "node:crypto";
-import { STAGE_KEY, STATUS_OPTION_KEY, VOICE_LANGUAGES, type VoiceLanguage } from "@recd/shared";
+import { STAGE_KEY, STATUS_OPTION_KEY, VOICE_LANGUAGES } from "@recd/shared";
 
 export const MAX_AUDIO_BYTES = 2_500_000; // base64 of it stays under Vercel's 4.5 MB and Activepieces' 5 MB request limits
 export const JOB_TTL_MS = 10 * 60_000;
@@ -59,7 +59,6 @@ export interface FlowRequest {
   callbackToken: string;
   audio: Buffer;
   dataUrlType: string;
-  languageHint: VoiceLanguage | null;
 }
 export interface VoiceFlow {
   configured(): boolean;
@@ -68,7 +67,7 @@ export interface VoiceFlow {
 
 export const signFlowBody = (secret: string, body: string) => crypto.createHmac("sha256", secret).update(body).digest("hex");
 
-/** Hands a recording to the Activepieces webhook. Only audio, a language code and job identifiers leave the API:
+/** Hands a recording to the Activepieces webhook. Only audio and job identifiers leave the API:
  *  no site, customer or user details. */
 export function createVoiceFlow(config: () => { webhookUrl?: string; secret?: string; callbackUrl?: string }, fetchImpl: typeof fetch = fetch): VoiceFlow {
   return {
@@ -79,7 +78,6 @@ export function createVoiceFlow(config: () => { webhookUrl?: string; secret?: st
         jobId: r.jobId,
         callbackUrl: c.callbackUrl,
         callbackToken: r.callbackToken,
-        languageCode: r.languageHint ? r.languageHint + "-IN" : "unknown",
         audio: "data:" + r.dataUrlType + ";base64," + r.audio.toString("base64"),
       });
       const res = await fetchImpl(c.webhookUrl!, { method: "POST", headers: { "Content-Type": "application/json", "x-voice-signature": signFlowBody(c.secret!, body) }, body, signal: AbortSignal.timeout(20_000) });

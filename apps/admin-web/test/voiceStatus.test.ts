@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyTranscription, confirmBody, languageLabel, MAX_RECORDING_MS, pickRecordingType, waitForTranscription, type Transcription } from "../src/lib/voiceStatus";
+import { readFileSync } from "node:fs";
+import { applyTranscription, confirmBody, languageLabel, MAX_RECORDING_MS, pickRecordingType, transcribePath, waitForTranscription, type Transcription } from "../src/lib/voiceStatus";
 
 const form = { stageId: "st-1", statusId: "so-1", comment: "" };
 const audio = { base64: "QUJD", mimeType: "audio/webm" };
@@ -52,5 +53,12 @@ test("recording format per browser, and language names", () => {
   assert.equal(pickRecordingType((x) => x === "audio/mp4"), "audio/mp4");
   assert.equal(pickRecordingType(() => false), undefined);
   assert.match(languageLabel("kn"), /Kannada/);
+  assert.match(languageLabel("ta"), /Tamil/);
   assert.equal(languageLabel("other"), "Other language");
+});
+
+test("the language is always detected: nothing is sent with the recording and there is no picker", () => {
+  assert.equal(transcribePath("s1"), "/sites/s1/voice-status/transcribe");
+  const component = readFileSync(new URL("../src/components/VoiceStatus.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(component, /<select|localStorage|language=/);
 });

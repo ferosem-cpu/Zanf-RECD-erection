@@ -1,13 +1,15 @@
 /** Pure logic of the voice status button: what a transcription changes in the update form, how re-record and
  *  discard undo it, and what is sent on confirm. */
-export const LANGUAGE_CHOICES = [
-  { value: "auto", label: "Detect language" },
-  { value: "ml", label: "മലയാളം (Malayalam)" },
-  { value: "ta", label: "தமிழ் (Tamil)" },
-  { value: "kn", label: "ಕನ್ನಡ (Kannada)" },
-  { value: "hi", label: "हिन्दी (Hindi)" },
-  { value: "en", label: "English" },
-] as const;
+/** Names for the detected language, shown as a result ("Heard in Tamil"). The worker never picks one. */
+const LANGUAGE_NAMES: Record<string, string> = {
+  ml: "മലയാളം (Malayalam)",
+  ta: "தமிழ் (Tamil)",
+  kn: "ಕನ್ನಡ (Kannada)",
+  hi: "हिन्दी (Hindi)",
+  en: "English",
+};
+
+export const transcribePath = (siteId: string) => `/sites/${siteId}/voice-status/transcribe`;
 
 /** Sarvam's real-time API refuses audio of 30 seconds or more. */
 export const MAX_RECORDING_MS = 28_000;
@@ -28,7 +30,7 @@ export async function waitForTranscription(
   }
   throw new Error("The translation is taking too long. Record again, or type the update.");
 }
-export const languageLabel = (code: string) => LANGUAGE_CHOICES.find((l) => l.value === code)?.label ?? "Other language";
+export const languageLabel = (code: string) => LANGUAGE_NAMES[code] ?? "Other language";
 
 export interface FormFields { stageId: string; statusId: string; comment: string }
 export interface Transcription {

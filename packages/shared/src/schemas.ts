@@ -105,7 +105,7 @@ export const createStageEventSchema = z.object({
   reopen: z.boolean().optional(),
 });
 
-/** Spoken languages offered by the voice status button ("auto" = let the service detect). */
+/** Spoken languages the voice status button expects (always auto-detected; anything else is stored as "other"). */
 export const VOICE_LANGUAGES = ["ml", "ta", "kn", "hi", "en"] as const;
 export type VoiceLanguage = (typeof VOICE_LANGUAGES)[number];
 
