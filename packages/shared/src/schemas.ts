@@ -101,6 +101,8 @@ export const createStageEventSchema = z.object({
   statusOptionId: z.string(),
   comment: z.string().min(1, "Comment is required"),
   photoUrl: z.string().url().optional(),
+  /** Explicitly reopen a stage that is already Done (or move the site back to an earlier stage). */
+  reopen: z.boolean().optional(),
 });
 
 export const confirmExhaustHookupSchema = z.object({

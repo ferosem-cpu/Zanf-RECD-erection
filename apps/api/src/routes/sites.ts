@@ -24,6 +24,8 @@ import { authenticate, requirePermission, type AuthenticatedRequest } from "../m
 import { send as sendNotification } from "../services/notifications/notificationService";
 import { asString, asOptionalString } from "../lib/params";
 import { createDriveFolder, getDriveFolderId } from "../lib/googleDrive";
+import { recordStageEvent } from "../services/siteStage";
+import { siteFinished, orderPayment } from "../services/siteArchive";
 
 export const sitesRouter = Router();
 sitesRouter.use(authenticate);
@@ -31,6 +33,8 @@ sitesRouter.use(authenticate);
 sitesRouter.get("/", requirePermission(PERMISSION_KEY.VIEW_SITE_STATUS), async (req: AuthenticatedRequest, res) => {
   const assignedToMe = asOptionalString(req.query.assigned_to) === "me";
   const where: Record<string, unknown> = {};
+  // Archived sites are hidden from the normal list; ?archived=1 lists only archived ones.
+  where.archivedAt = asOptionalString(req.query.archived) === "1" ? { not: null } : null;
   if (assignedToMe) where.assignedEngineerId = req.auth!.userId;
   if (req.auth!.customerId) where.order = { customerId: req.auth!.customerId };
   // Vendor isolation: a vendor's engineers only ever see sites assigned to their own vendor.
@@ -134,7 +138,42 @@ sitesRouter.get("/:id", requirePermission(PERMISSION_KEY.VIEW_SITE_STATUS), asyn
   // See the matching note in GET "/" - strip the commercially-sensitive order value before
   // it ever reaches a customer-authenticated request.
   const payload = req.auth!.customerId ? { ...detail, order: { ...detail.order, value: null } } : detail;
-  res.json(payload);
+  // Archive panel: finished flag for everyone on staff; payment state only for finance roles.
+  const perms = req.auth!.permissions;
+  const seesFinance = perms.has(PERMISSION_KEY.MANAGE_INVOICES) || perms.has(PERMISSION_KEY.VIEW_FINANCE_DASHBOARD);
+  const archive = req.auth!.customerId
+    ? undefined
+    : {
+        finished: await siteFinished(prisma, detail.id),
+        payment: seesFinance ? await orderPayment(prisma, detail.orderId) : null,
+      };
+  res.json({ ...payload, archive });
+});
+
+/** Archive a finished site (Commissioned or Customer sign-off marked Done). Hides it from the Sites list. */
+sitesRouter.post("/:id/archive", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req: AuthenticatedRequest, res) => {
+  if (req.auth!.customerId || req.auth!.vendorId) return res.status(403).json({ error: "Forbidden" });
+  const site = await prisma.site.findUnique({ where: { id: asString(req.params.id) }, select: { id: true, archivedAt: true } });
+  if (!site) return res.status(404).json({ error: "Site not found" });
+  if (site.archivedAt) return res.status(409).json({ error: "This site is already archived." });
+  if (!(await siteFinished(prisma, site.id))) {
+    return res.status(409).json({ error: "Only a finished site can be archived: mark Commissioned (or Customer sign-off) as Done first." });
+  }
+  const updated = await prisma.site.update({
+    where: { id: site.id },
+    data: { archivedAt: new Date(), archivedById: req.auth!.userId },
+    select: { id: true, archivedAt: true },
+  });
+  res.json(updated);
+});
+
+sitesRouter.post("/:id/unarchive", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req: AuthenticatedRequest, res) => {
+  if (req.auth!.customerId || req.auth!.vendorId) return res.status(403).json({ error: "Forbidden" });
+  const site = await prisma.site.findUnique({ where: { id: asString(req.params.id) }, select: { id: true, archivedAt: true } });
+  if (!site) return res.status(404).json({ error: "Site not found" });
+  if (!site.archivedAt) return res.status(409).json({ error: "This site is not archived." });
+  const updated = await prisma.site.update({ where: { id: site.id }, data: { archivedAt: null, archivedById: null }, select: { id: true, archivedAt: true } });
+  res.json(updated);
 });
 
 /** Creates a sibling Order+Site for another RECD delivered to this same physical location -
@@ -192,20 +231,17 @@ sitesRouter.post(
     if (!site) return res.status(404).json({ error: "Site not found" });
     if (req.auth!.vendorId && site.vendorId !== req.auth!.vendorId) return res.status(403).json({ error: "Forbidden" });
 
-    const [event] = await prisma.$transaction([
-      prisma.siteStageEvent.create({
-        data: {
-          siteId: site.id,
-          stageDefinitionId: parsed.data.stageDefinitionId,
-          statusOptionId: parsed.data.statusOptionId,
-          comment: parsed.data.comment,
-          photoUrl: parsed.data.photoUrl,
-          createdById: req.auth!.userId,
-        },
-        include: { stageDefinition: true, statusOption: true },
-      }),
-      prisma.site.update({ where: { id: site.id }, data: { currentStageId: parsed.data.stageDefinitionId } }),
-    ]);
+    const result = await recordStageEvent(prisma, {
+      siteId: site.id,
+      stageDefinitionId: parsed.data.stageDefinitionId,
+      statusOptionId: parsed.data.statusOptionId,
+      comment: parsed.data.comment,
+      photoUrl: parsed.data.photoUrl,
+      userId: req.auth!.userId,
+      reopen: parsed.data.reopen,
+    });
+    if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code });
+    const event = result.event;
 
     const customerContact = await prisma.user.findFirst({ where: { customerId: site.order.customerId } });
     if (customerContact) {

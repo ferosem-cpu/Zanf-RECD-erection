@@ -5,6 +5,7 @@
  * personal chat history like any other user's own data.
  */
 import { Router } from "express";
+import { recordStageEvent } from "../services/siteStage";
 import { Prisma } from "@prisma/client";
 import { FINANCE_DOC_TYPE, INVOICE_STATUS, BILL_STATUS, BILL_AUDIT_ACTION, CUSTOMER_PO_STATUS, CUSTOMER_PO_AUDIT_ACTION } from "@recd/shared";
 import { prisma } from "../lib/prisma";
@@ -463,19 +464,17 @@ async function executeConfirmedAction(
       });
       if (!site) throw new Error("Site not found - it may have been deleted since this update was proposed.");
 
-      const [event] = await prisma.$transaction([
-        prisma.siteStageEvent.create({
-          data: {
-            siteId: site.id,
-            stageDefinitionId: String(input.stageDefinitionId),
-            statusOptionId: String(input.statusOptionId),
-            comment: String(input.comment),
-            createdById: userId,
-          },
-          include: { stageDefinition: true, statusOption: true },
-        }),
-        prisma.site.update({ where: { id: site.id }, data: { currentStageId: String(input.stageDefinitionId) } }),
-      ]);
+      // Same guard as the REST route: never reopens a Done stage or moves a site backwards
+      // (the assistant has no reopen option - that stays a deliberate action on the site page).
+      const result = await recordStageEvent(prisma, {
+        siteId: site.id,
+        stageDefinitionId: String(input.stageDefinitionId),
+        statusOptionId: String(input.statusOptionId),
+        comment: String(input.comment),
+        userId,
+      });
+      if (!result.ok) throw new Error(result.error);
+      const event = result.event;
 
       const customerContact = await prisma.user.findFirst({ where: { customerId: site.order.customerId } });
       if (customerContact) {

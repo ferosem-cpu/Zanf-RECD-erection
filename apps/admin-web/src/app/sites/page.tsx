@@ -13,6 +13,7 @@ interface SiteRow {
   assignedEngineer: { name: string } | null;
   vendor: { name: string } | null;
   updatedAt: string;
+  archivedAt?: string | null;
   order: {
     orderNumber: string;
     customer: { name: string };
@@ -108,29 +109,54 @@ const columns: DataTableColumn<SiteRow>[] = [
 export default function SitesPage() {
   const [sites, setSites] = useState<SiteRow[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
 
   useEffect(() => {
-    api<SiteRow[]>("/sites")
+    setSites([]);
+    setError(null);
+    api<SiteRow[]>(showArchived ? "/sites?archived=1" : "/sites")
       .then(setSites)
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load sites"));
-  }, []);
+  }, [showArchived]);
 
   return (
     <div className="space-y-4" data-testid="sites-page">
-      <div className="print:hidden">
-        <h1 className="text-xl sm:text-2xl font-semibold tracking-tight" style={{ color: "var(--text-heading)" }}>
-          Sites
-        </h1>
-        <p className="mt-1 text-sm text-gray-500">{sites.length} active sites</p>
+      <div className="print:hidden flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight" style={{ color: "var(--text-heading)" }}>
+            {showArchived ? "Archived sites" : "Sites"}
+          </h1>
+          <p className="mt-1 text-sm text-gray-500">
+            {sites.length} {showArchived ? "archived" : "active"} sites
+          </p>
+        </div>
+        <div className="inline-flex rounded-lg border border-gray-300 p-0.5 text-sm" role="group" data-testid="sites-archive-toggle">
+          <button
+            type="button"
+            onClick={() => setShowArchived(false)}
+            className={`rounded-md px-3 py-1.5 ${!showArchived ? "bg-gray-900 text-white" : "text-gray-700"}`}
+            aria-pressed={!showArchived}
+          >
+            Active
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowArchived(true)}
+            className={`rounded-md px-3 py-1.5 ${showArchived ? "bg-gray-900 text-white" : "text-gray-700"}`}
+            aria-pressed={showArchived}
+          >
+            Archived
+          </button>
+        </div>
       </div>
       {error && <p className="text-sm text-red-600 print:hidden">{error}</p>}
 
-      <DataTable storageKey="sites" title="Sites" columns={columns} rows={sites} rowKey={(s) => s.id} emptyMessage="No sites.">
+      <DataTable storageKey="sites" title="Sites" columns={columns} rows={sites} rowKey={(s) => s.id} emptyMessage={showArchived ? "No archived sites." : "No sites."}>
         {(filteredSites) => (
           <div className="cards-mobile" data-testid="sites-mobile-cards">
             {filteredSites.length === 0 ? (
               <div className="card p-6 text-center text-sm text-gray-400">
-                {sites.length === 0 ? "No sites." : "No rows match the current filters."}
+                {sites.length === 0 ? (showArchived ? "No archived sites." : "No sites.") : "No rows match the current filters."}
               </div>
             ) : (
               filteredSites.map((s) => (

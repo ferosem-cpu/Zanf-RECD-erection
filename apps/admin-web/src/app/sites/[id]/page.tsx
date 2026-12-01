@@ -7,6 +7,7 @@ import { PortalSiteInfo, type PortalSiteFields } from "@/components/PortalSiteIn
 import { SiteLocationSelect } from "@/components/SiteLocationSelect";
 import { useAuth } from "@/components/AuthContext";
 import { SiteCostsSection } from "@/components/SiteCostsSection";
+import { latestStatusIdForStage, latestStatusKeyForStage, reopenReason } from "@/lib/siteStageForm";
 
 interface Lookup {
   id: string;
@@ -66,15 +67,20 @@ interface SiteDetail {
     product: { id: string; name: string; model: string };
     lineItems: Array<{ id: string; quantity: number; product: { id: string; name: string; model: string } }>;
   };
-  currentStage: { id: string; label: string; phase: string };
+  currentStage: { id: string; label: string; phase: string; sequenceOrder?: number };
+  archivedAt?: string | null;
+  archive?: {
+    finished: boolean;
+    payment: { taxInvoices: number; paid: number; unpaid: number; state: "paid" | "unpaid" | "no_invoice" } | null;
+  };
   assignedEngineer: { name: string } | null;
   vendor: { id: string; name: string } | null;
   stageEvents: Array<{
     id: string;
     comment: string;
     createdAt: string;
-    stageDefinition: { label: string };
-    statusOption: { label: string };
+    stageDefinition: { id: string; label: string };
+    statusOption: { id: string; key: string; label: string };
     createdBy: { name: string };
   }>;
   photos: Array<{ id: string; photoUrl: string; checkpoint: { label: string }; uploadedAt: string }>;
@@ -132,7 +138,10 @@ export default function SiteDetailPage() {
   const [stageId, setStageId] = useState("");
   const [statusId, setStatusId] = useState("");
   const [comment, setComment] = useState("");
+  const [reopen, setReopen] = useState(false);
+  const formInitialised = useRef(false);
   const [submitting, setSubmitting] = useState(false);
+  const [archiving, setArchiving] = useState(false);
 
   // Exhaust confirm
   const [exhaustType, setExhaustType] = useState(EXHAUST_OPTIONS[0].value);
@@ -184,11 +193,16 @@ export default function SiteDetailPage() {
   // Drive folders
   const [creatingDriveFolders, setCreatingDriveFolders] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<SiteDetail | null> => {
     try {
       const detail = await api<SiteDetail>(`/sites/${id}`);
       setSite(detail);
-      setStageId((prev) => prev || detail.currentStage.id);
+      if (!formInitialised.current) {
+        // First load: stage = current stage, status = that stage's own latest status (never a blanket "Pending").
+        formInitialised.current = true;
+        setStageId(detail.currentStage.id);
+        setStatusId(latestStatusIdForStage(detail.stageEvents, detail.currentStage.id));
+      }
       setAssignVendorId((prev) => prev || detail.vendor?.id || "");
       setLocAddress((prev) => prev || detail.address || "");
       setLocLat((prev) => prev || detail.gpsLat || "");
@@ -209,18 +223,17 @@ export default function SiteDetailPage() {
         setDeliveryPriority((prev) => prev || (detail.recdDelivery?.priority != null ? String(detail.recdDelivery.priority) : ""));
         setDeliveryNote((prev) => prev || detail.recdDelivery?.statusNote || "");
       }
+      return detail;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load site");
+      return null;
     }
   }, [id]);
 
   useEffect(() => {
     load();
     api<Lookup[]>("/meta/stages").then(setStages).catch(() => {});
-    api<Lookup[]>("/meta/status-options").then((opts) => {
-      setStatusOptions(opts);
-      if (opts.length) setStatusId((prev) => prev || opts[0].id);
-    }).catch(() => {});
+    api<Lookup[]>("/meta/status-options").then(setStatusOptions).catch(() => {});
     api<Lookup[]>("/meta/photo-checkpoints").then(setCheckpoints).catch(() => {});
     api<{ id: string; key: string; label: string }[]>("/meta/document-requirement-types").then(setRequirementTypes).catch(() => {});
     api<{ id: string; name: string; model: string }[]>("/meta/products").then(setProducts).catch(() => {});
@@ -239,15 +252,38 @@ export default function SiteDetailPage() {
     try {
       await api(`/sites/${id}/stage-events`, {
         method: "POST",
-        body: JSON.stringify({ stageDefinitionId: stageId, statusOptionId: statusId, comment }),
+        body: JSON.stringify({ stageDefinitionId: stageId, statusOptionId: statusId, comment, ...(reopen ? { reopen: true } : {}) }),
       });
       setComment("");
+      setReopen(false);
       flash("Update posted.");
-      await load();
+      const fresh = await load();
+      if (fresh) setStatusId(latestStatusIdForStage(fresh.stageEvents, stageId));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to post update");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  function chooseStage(nextStageId: string) {
+    setStageId(nextStageId);
+    setReopen(false);
+    setStatusId(site ? latestStatusIdForStage(site.stageEvents, nextStageId) : "");
+  }
+
+  async function toggleArchive(archive: boolean) {
+    if (archive && !window.confirm("Archive this site? It will be hidden from the Sites list and shown only under Archived.")) return;
+    setArchiving(true);
+    setError(null);
+    try {
+      await api(`/sites/${id}/${archive ? "archive" : "unarchive"}`, { method: "POST", body: JSON.stringify({}) });
+      flash(archive ? "Site archived." : "Site restored to the Sites list.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update archive");
+    } finally {
+      setArchiving(false);
     }
   }
 
@@ -492,6 +528,22 @@ export default function SiteDetailPage() {
   if (error && !site) return <p className="text-sm text-red-600">{error}</p>;
   if (!site) return <p className="text-sm text-gray-500">Loading...</p>;
 
+  const selectedStage = stages.find((st) => st.id === stageId);
+  const reason = reopenReason({
+    latestKeyForStage: latestStatusKeyForStage(site.stageEvents, stageId),
+    newStatusKey: statusOptions.find((o) => o.id === statusId)?.key ?? null,
+    stageSeq: selectedStage?.sequenceOrder,
+    currentSeq: site.currentStage.sequenceOrder,
+  });
+  const payment = site.archive?.payment ?? null;
+  const paymentText = !payment
+    ? null
+    : payment.state === "paid"
+      ? `Payment: all ${payment.taxInvoices} tax invoice${payment.taxInvoices === 1 ? "" : "s"} paid`
+      : payment.state === "unpaid"
+        ? `Payment: ${payment.unpaid} of ${payment.taxInvoices} tax invoice${payment.taxInvoices === 1 ? "" : "s"} not fully paid`
+        : "Payment: no tax invoice linked to this order";
+
   return (
     <div className="space-y-6 max-w-4xl" data-testid="site-detail-page">
       <div>
@@ -514,6 +566,34 @@ export default function SiteDetailPage() {
           Vendor: <span className="font-medium">{site.vendor?.name ?? "Unassigned"}</span>
         </p>
       </div>
+
+      {site.archivedAt && (
+        <div className="rounded-lg border border-gray-300 bg-gray-100 px-4 py-2.5 text-sm text-gray-700" data-testid="site-archived-banner">
+          Archived on {new Date(site.archivedAt).toLocaleDateString()}. This site is hidden from the Sites list.
+        </div>
+      )}
+
+      {canManageOrders && site.archive && (site.archive.finished || site.archivedAt) && (
+        <section className="card p-5 space-y-2" data-testid="site-archive-card">
+          <h2 className="text-sm font-semibold">Archive</h2>
+          <p className="text-sm text-gray-600">
+            {site.archivedAt
+              ? "Restore it if more work comes up on this site."
+              : "Work is finished. Archive it once payment is received to keep the Sites list short."}
+          </p>
+          {paymentText && (
+            <p className={`text-sm ${payment?.state === "paid" ? "text-emerald-700" : "text-amber-700"}`}>{paymentText}</p>
+          )}
+          <button
+            type="button"
+            disabled={archiving}
+            onClick={() => toggleArchive(!site.archivedAt)}
+            className={site.archivedAt ? "rounded-lg border border-gray-300 px-4 py-2 text-sm" : "btn-primary px-4 py-2 text-sm"}
+          >
+            {archiving ? "Saving…" : site.archivedAt ? "Unarchive" : "Archive site"}
+          </button>
+        </section>
+      )}
 
       {banner && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">{banner}</div>
@@ -934,7 +1014,7 @@ export default function SiteDetailPage() {
                 <select
                   className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
                   value={stageId}
-                  onChange={(e) => setStageId(e.target.value)}
+                  onChange={(e) => chooseStage(e.target.value)}
                 >
                   {stages.map((s) => (
                     <option key={s.id} value={s.id}>{s.label}</option>
@@ -946,8 +1026,10 @@ export default function SiteDetailPage() {
                 <select
                   className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
                   value={statusId}
-                  onChange={(e) => setStatusId(e.target.value)}
+                  required
+                  onChange={(e) => { setStatusId(e.target.value); setReopen(false); }}
                 >
+                  <option value="" disabled>Choose status…</option>
                   {statusOptions.map((o) => (
                     <option key={o.id} value={o.id}>{o.label}</option>
                   ))}
@@ -965,7 +1047,29 @@ export default function SiteDetailPage() {
                 onChange={(e) => setComment(e.target.value)}
               />
             </div>
-            <button type="submit" disabled={submitting} className="btn-primary px-4 py-2 text-sm">
+            {reason === "reopens_done" && (
+              <label className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+                <input type="checkbox" className="mt-0.5" checked={reopen} onChange={(e) => setReopen(e.target.checked)} />
+                <span>
+                  This stage is already <b>Done</b>. To just add a note, choose status Done. Tick here only if the work
+                  really is not finished - this reopens the stage.
+                </span>
+              </label>
+            )}
+            {reason === "moves_back" && (
+              <label className="flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 p-3 text-sm text-gray-700">
+                <input type="checkbox" className="mt-0.5" checked={reopen} onChange={(e) => setReopen(e.target.checked)} />
+                <span>
+                  This is an earlier stage than the site&apos;s current stage ({site.currentStage.label}). The update is
+                  saved as a note and the site stays where it is. Tick to move the site back to this stage.
+                </span>
+              </label>
+            )}
+            <button
+              type="submit"
+              disabled={submitting || !statusId || (reason === "reopens_done" && !reopen) || !!site.archivedAt}
+              className="btn-primary px-4 py-2 text-sm"
+            >
               {submitting ? "Posting…" : "Post update"}
             </button>
           </form>

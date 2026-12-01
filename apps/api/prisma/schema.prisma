@@ -378,6 +378,11 @@ model Site {
   installPriority         String?
   priorityReason          String?
 
+  /// Archive (Dec 2026): finished + paid sites are archived by staff so they leave the Sites list.
+  /// null = active. archivedById is a plain id (no relation) to keep the change additive.
+  archivedAt   DateTime?
+  archivedById String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -394,6 +399,8 @@ model Site {
   documentRequirements SiteDocumentRequirement[]
   recdDelivery    RecdDelivery?
   billAllocations BillAllocation[]
+
+  @@index([archivedAt])
 }
 
 // ---------------------------------------------------------------------------
