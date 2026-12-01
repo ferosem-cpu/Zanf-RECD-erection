@@ -34,10 +34,17 @@ test("shared payables rule: Verified + Approved + Partially Paid counted; Upload
 
 test("Finance dashboard uses the shared payables helper (no private status list left)", async () => {
   const { readFile } = await import("node:fs/promises");
-  const src = await readFile(new URL("../src/routes/financeDashboard.ts", import.meta.url), "utf8");
-  assert.match(src, /from "\.\.\/services\/payables"/);
-  assert.equal((src.match(/status: \{ in: PAYABLE_BILL_STATUSES \}/g) ?? []).length, 2); // summary KPI + ageing report
-  assert.doesNotMatch(src, /BILL_STATUS\.APPROVED, BILL_STATUS\.PARTIALLY_PAID\]/);
+  const read = (p: string) => readFile(new URL(p, import.meta.url), "utf8");
+  // The ageing report queries in the route; the summary KPI and its drill-down list share services/financeFigures.ts.
+  const route = await read("../src/routes/financeDashboard.ts");
+  const figures = await read("../src/services/financeFigures.ts");
+  assert.match(route, /from "\.\.\/services\/payables"/);
+  assert.match(figures, /from "\.\/payables"/);
+  for (const src of [route, figures]) {
+    assert.equal((src.match(/status: \{ in: PAYABLE_BILL_STATUSES \}/g) ?? []).length, 1);
+    assert.doesNotMatch(src, /BILL_STATUS\.APPROVED, BILL_STATUS\.PARTIALLY_PAID\]/);
+  }
+  assert.match(route, /sumAmounts\(await openBillRows\(now\)\)/);
 });
 
 test("vendor bill status filter: labels, any case, lists, 'unpaid', unknown values reported", () => {

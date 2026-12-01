@@ -173,7 +173,7 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
           </div>
           <NotificationBell />
         </header>
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-8 print:p-0 overflow-auto">{children}</main>
+        <main className="app-main flex-1 p-4 sm:p-6 lg:p-8 print:p-0 overflow-auto">{children}</main>
       </div>
       <BottomNav onProfileClick={() => setMobileNavOpen(true)} />
       <AgentChatBubble />
