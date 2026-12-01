@@ -65,7 +65,9 @@ financeDashboardRouter.get("/drilldown", requirePermission(PERMISSION_KEY.VIEW_F
     rows = (await openBillRows(now)).filter((r) => !r.amount.isZero());
   } else {
     const invoices = await openInvoiceRows(now, view === "receivables" ? customerId : undefined);
-    rows = view === "overdue" ? invoices.filter((r) => r.overdue) : invoices.filter((r) => !r.amount.isZero());
+    if (view === "overdue") rows = invoices.filter((r) => r.overdue);
+    // One customer's list is opened from an ageing-report row, which skips balances of zero or below.
+    else rows = invoices.filter((r) => (customerId ? r.amount.gt(0) : !r.amount.isZero()));
   }
 
   res.json({ view, month: period, count: rows.length, total: sumAmounts(rows), rows });

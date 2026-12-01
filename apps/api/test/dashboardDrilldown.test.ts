@@ -29,7 +29,7 @@ const inv = (id: string, total: number, paid: number, creditNote: number, dueDat
 });
 
 const FIXTURE = {
-  invoice: [inv("inv1", 1000, 200, 100, daysAgo(20)), inv("inv2", 500, 0, 0, daysAgo(-20)), inv("inv3", 300, 0, 0, null)],
+  invoice: [inv("inv1", 1000, 200, 100, daysAgo(20)), inv("inv2", 500, 0, 0, daysAgo(-20)), inv("inv3", 300, 0, 0, null), { ...inv("inv4", 100, 150, 0, null), customerId: "c2" }],
   bill: [
     { id: "b1", billNumber: "B-1", status: "approved", total: D(800), billDate: daysAgo(40), dueDate: daysAgo(10), supplier: { name: "Steel Co" }, payments: [{ amount: D(250), tdsAmount: D(50) }], allocations: [] },
     { id: "b2", billNumber: "B-2", status: "approved", total: D(100), billDate: daysAgo(40), dueDate: null, supplier: { name: "Paid Co" }, payments: [{ amount: D(100), tdsAmount: D(0) }], allocations: [] },
@@ -109,11 +109,19 @@ test("each finance card's list adds up to the card", async (t) => {
     assert.equal(body.rows.reduce((s: number, r: any) => s + num(r.amount), 0), num(card), v);
   }
   assert.equal((await view("overdue")).count, summary.overdueInvoiceCount);
-  // The figures themselves: 1000-100-200 + 500 + 300; 800-300; cash only this month.
+  // The figures themselves: 1000-100-200 + 500 + 300 - 50 (overpaid); 800-300; cash only this month.
   assert.deepEqual(
     [summary.outstandingReceivables, summary.outstandingPayables, summary.receivedThisMonth, summary.expensesThisMonth].map(num),
-    [1500, 500, 400, 70],
+    [1450, 500, 400, 70],
   );
+});
+
+test("one customer's receivables add up to their ageing-report row", async (t) => {
+  const ageing = (await call(t, FIN, "/finance/reports/receivables")).body;
+  for (const customerId of ["c1", "c2"]) {
+    const list = (await call(t, FIN, `/finance/drilldown?view=receivables&customerId=${customerId}`)).body;
+    assert.equal(num(list.total), num(ageing.find((r: any) => r.customerId === customerId)?.outstanding ?? 0), customerId);
+  }
 });
 
 test("rows carry the identifiers needed to link to records", async (t) => {
