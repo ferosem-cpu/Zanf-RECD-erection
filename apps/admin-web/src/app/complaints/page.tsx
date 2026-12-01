@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/apiClient";
 import { useAuth } from "@/components/AuthContext";
 import { COMPLAINT_STATUS } from "@recd/shared";
 import { DataTable } from "@/components/DataTable";
 import { ComplaintThread } from "@/components/ComplaintThread";
+import { useQueryParam } from "@/components/drilldown/useQueryParam";
 
 interface ComplaintRow {
   id: string;
@@ -96,6 +97,19 @@ export default function ComplaintsPage() {
       assignedToId: c.assignedTo?.id ?? "",
     });
   }
+
+  // Dashboard drill-down: /complaints?open=<id> opens that ticket once the list has loaded.
+  // Only a ticket the list API returned for this user can open.
+  const openId = useQueryParam("open");
+  const openedRef = useRef(false);
+  useEffect(() => {
+    if (openedRef.current || !openId) return;
+    const match = complaints.find((c) => c.id === openId);
+    if (match) {
+      openedRef.current = true;
+      openEditor(match);
+    }
+  }, [openId, complaints]);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();

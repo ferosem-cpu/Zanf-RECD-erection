@@ -507,7 +507,7 @@ export default function AgentChatBubble() {
       {!open && (
         <button
           onClick={openPanel}
-          className="fixed bottom-5 right-5 z-50 w-14 h-14 rounded-full shadow-lg flex items-center justify-center text-white text-xl print:hidden"
+          className="chat-fab fixed right-5 z-50 w-14 h-14 rounded-full shadow-lg flex items-center justify-center text-white text-xl print:hidden"
           style={{ backgroundColor: "var(--theme-primary, #F58220)" }}
           aria-label="Open assistant"
         >

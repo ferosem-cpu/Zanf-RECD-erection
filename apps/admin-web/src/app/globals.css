@@ -260,6 +260,107 @@ body {
   font-weight: 600;
 }
 
+/* ── Dashboard drill-down ─────────────────────────────────────────────── */
+
+.drill-tile {
+  display: block;
+  border-top: 3px solid transparent;
+}
+
+.drill-tile:focus-visible,
+.drill-row:focus-visible,
+.drill-cell:focus-visible,
+.record-link:focus-visible {
+  outline: 2px solid var(--theme-primary);
+  outline-offset: 2px;
+}
+
+.drill-chevron {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  color: #9AA5B1;
+}
+
+.drill-row {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.75rem;
+  padding: 0 0.25rem;
+  border-radius: 0.5rem;
+}
+
+.drill-row:hover,
+.drill-cell:hover {
+  background: var(--bg-page);
+}
+
+.drill-track {
+  flex: 1;
+  min-width: 2rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background: #EEF0F3;
+  overflow: hidden;
+}
+
+.drill-fill {
+  display: block;
+  height: 100%;
+  border-radius: 9999px;
+}
+
+.drill-cell {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0 0.25rem;
+  border-radius: 0.5rem;
+}
+
+.record-link {
+  color: var(--theme-sidebar-bg);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ── Space for the bottom nav and chat button ─────────────────────────── */
+
+/* The page must be able to scroll its last row clear of the fixed bottom nav and, above it,
+   the chat button. Written here (not as a Tailwind pb-*) so sm:p-6 cannot override it. */
+.app-main {
+  padding-bottom: calc(10rem + env(safe-area-inset-bottom, 0px));
+}
+
+.bottom-nav {
+  bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+
+.chat-fab {
+  bottom: 1.25rem;
+}
+
+/* Below lg the bottom nav is showing: the chat button sits above it instead of on top of it. */
+@media (max-width: 1023px) {
+  .bottom-nav ~ .chat-fab {
+    bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (min-width: 1024px) {
+  .app-main {
+    padding-bottom: 6rem;
+  }
+}
+
+@media print {
+  .app-main {
+    padding-bottom: 0;
+  }
+}
+
 /* ── Modal ────────────────────────────────────────────────────────────── */
 
 .modal-backdrop {

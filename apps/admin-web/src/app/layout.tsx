@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Tinos } from "next/font/google";
 import ThemeInitializer from "@/components/ThemeInitializer";
 import { AuthProvider } from "@/components/AuthContext";
@@ -20,6 +20,9 @@ export const metadata: Metadata = {
   title: "RECD Project & Service Tracker",
   description: "Zan-F internal operations console",
 };
+
+// viewport-fit=cover makes env(safe-area-inset-bottom) report the phone's home-indicator area.
+export const viewport: Viewport = { width: "device-width", initialScale: 1, viewportFit: "cover" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

@@ -5,6 +5,8 @@ import { api } from "@/lib/apiClient";
 import { useAuth } from "@/components/AuthContext";
 import { formatINR, formatDate, PAYMENT_METHOD_LABEL } from "@/lib/finance";
 import { DataTable } from "@/components/DataTable";
+import { FocusedRecord } from "@/components/drilldown/FocusedRecord";
+import { useQueryParam } from "@/components/drilldown/useQueryParam";
 
 interface Cat { id: string; key: string; label: string; }
 interface SiteOption { id: string; address: string | null; companyName: string | null; order: { orderNumber: string; customer: { name: string } }; }
@@ -32,6 +34,8 @@ export default function ExpensesPage() {
   const [cats, setCats] = useState<Cat[]>([]);
   const [sites, setSites] = useState<SiteOption[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const focusId = useQueryParam("focus");
+  const focused = rows.find((r) => r.id === focusId);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -121,6 +125,19 @@ export default function ExpensesPage() {
       </div>
 
       {error && <p className="text-sm text-red-600 print:hidden">{error}</p>}
+
+      {focused && (
+        <FocusedRecord
+          fields={[
+            { label: "Category", value: focused.category.label },
+            { label: "Description", value: focused.description },
+            { label: "Amount", value: formatINR(focused.amount) },
+            { label: "Spent on", value: formatDate(focused.expenseDate) },
+            { label: "Method", value: PAYMENT_METHOD_LABEL[focused.method] ?? focused.method },
+            { label: "Site", value: focused.site ? focused.site.companyName || focused.site.address || "Site" : "-" },
+          ]}
+        />
+      )}
 
       <DataTable
         storageKey="expenses"

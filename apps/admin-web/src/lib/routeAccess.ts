@@ -30,6 +30,7 @@ export const ROUTE_PERMISSIONS: Record<string, string[]> = {
 
   // Finance: the dashboard itself stays on view_finance_dashboard; every sub-page has its own entry.
   "/finance": ["view_finance_dashboard"],
+  "/finance/details": ["view_finance_dashboard"],
   "/finance/vendor-invoices": ["record_vendor_invoice", "approve_vendor_invoice"],
   "/finance/customer-pricing": ["manage_quotations", "manage_invoices"],
   "/finance/ledgers": ["view_ledgers"],

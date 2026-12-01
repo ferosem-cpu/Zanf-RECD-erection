@@ -6,6 +6,8 @@ import { api } from "@/lib/apiClient";
 import { useAuth } from "@/components/AuthContext";
 import { formatINR, formatDate, PAYMENT_METHOD_LABEL } from "@/lib/finance";
 import { DataTable } from "@/components/DataTable";
+import { FocusedRecord } from "@/components/drilldown/FocusedRecord";
+import { useQueryParam } from "@/components/drilldown/useQueryParam";
 
 interface Customer { id: string; name: string; }
 interface OpenInvoice {
@@ -45,6 +47,8 @@ export default function PaymentsPage() {
   const [rows, setRows] = useState<PaymentRow[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const focusId = useQueryParam("focus");
+  const focused = rows.find((r) => r.id === focusId);
 
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -168,6 +172,20 @@ export default function PaymentsPage() {
       </div>
 
       {error && <p className="text-sm text-red-600">{error}</p>}
+
+      {focused && (
+        <FocusedRecord
+          fields={[
+            { label: "Customer", value: focused.customer.name },
+            { label: "Received", value: formatDate(focused.receivedDate) },
+            { label: "Amount", value: formatINR(focused.amount) },
+            { label: "TDS", value: formatINR(focused.tdsAmount) },
+            { label: "Method", value: PAYMENT_METHOD_LABEL[focused.method] ?? focused.method },
+            { label: "Reference", value: focused.reference || "-" },
+            { label: "Allocated to", value: focused.allocations.map((a) => a.invoice.invoiceNumber).join(", ") || "Unallocated" },
+          ]}
+        />
+      )}
 
       <DataTable
         storageKey="payments"
