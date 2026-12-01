@@ -1,29 +1,35 @@
 /** Production wiring for the voice status router. */
 import { authenticate } from "../middleware/auth";
 import { prisma } from "../lib/prisma";
-import { decryptSecret } from "../lib/crypto";
 import { createDriveFolder, deleteDriveFile, downloadDriveFile, driveConfigured, findDriveFolder, getDriveFolderId, uploadDriveFile } from "../lib/googleDrive";
-import { loadActiveProvidersInOrder } from "../agent/providers/factory";
-import { createVoiceStatusRouter } from "../routes/voiceStatus";
+import { createVoiceFlowCallbackRouter, createVoiceStatusRouter } from "../routes/voiceStatus";
 import { createStageEvent, findSiteForStageEvent, notifyStageEvent } from "./stageEvents";
-import { createGeminiTranscriber, type GeminiConfig } from "./voiceTranscriber";
+import { createVoiceFlow, type VoiceJobStore } from "./voiceStatus";
 
 const AUDIO_FOLDER = "Voice status notes";
-
-async function geminiConfigs(): Promise<GeminiConfig[]> {
-  const rows = await loadActiveProvidersInOrder();
-  const configs: GeminiConfig[] = [];
-  for (const row of rows) {
-    if (!row.baseUrl?.includes("generativelanguage.googleapis.com")) continue;
-    try { configs.push({ apiKey: decryptSecret(row.apiKeyCiphertext), model: row.model }); } catch { /* unreadable row: try the next */ }
-  }
-  return configs;
-}
 
 async function audioFolderId(): Promise<string> {
   const root = getDriveFolderId();
   return ((await findDriveFolder(AUDIO_FOLDER, root)) ?? (await createDriveFolder(AUDIO_FOLDER, root))).id;
 }
+
+/** Where the flow posts its result: VOICE_CALLBACK_BASE_URL, else this deployment's own Vercel URL. */
+const callbackUrl = () => {
+  const base = process.env.VOICE_CALLBACK_BASE_URL || (process.env.VERCEL_URL ? "https://" + process.env.VERCEL_URL : "");
+  return base ? base.replace(/\/$/, "") + "/voice-flow/callback" : undefined;
+};
+
+const jobs: VoiceJobStore = {
+  create: async (job) => {
+    await prisma.voiceTranscriptionJob.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+    await prisma.voiceTranscriptionJob.create({ data: job });
+  },
+  get: (id) => prisma.voiceTranscriptionJob.findUnique({ where: { id } }),
+  complete: async (id, result) => (await prisma.voiceTranscriptionJob.updateMany({ where: { id, status: "pending" }, data: result })).count === 1,
+  remove: async (id) => { await prisma.voiceTranscriptionJob.deleteMany({ where: { id } }); },
+};
+
+export const voiceFlowCallbackRouter = createVoiceFlowCallbackRouter({ secret: () => process.env.VOICE_FLOW_CALLBACK_SECRET, jobs });
 
 export const voiceStatusRouter = createVoiceStatusRouter({
   authenticate,
@@ -35,7 +41,8 @@ export const voiceStatusRouter = createVoiceStatusRouter({
     ]);
     return { stages, statuses };
   },
-  transcribe: createGeminiTranscriber(geminiConfigs),
+  flow: createVoiceFlow(() => ({ webhookUrl: process.env.VOICE_FLOW_WEBHOOK_URL, secret: process.env.VOICE_FLOW_WEBHOOK_SECRET, callbackUrl: callbackUrl() })),
+  jobs,
   // Original audio goes to the company Google Drive (private; this code never changes sharing).
   storage: {
     configured: driveConfigured,

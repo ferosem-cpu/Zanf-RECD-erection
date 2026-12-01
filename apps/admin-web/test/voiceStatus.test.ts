@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyTranscription, confirmBody, languageLabel, pickRecordingType, type Transcription } from "../src/lib/voiceStatus";
+import { applyTranscription, confirmBody, languageLabel, MAX_RECORDING_MS, pickRecordingType, waitForTranscription, type Transcription } from "../src/lib/voiceStatus";
 
 const form = { stageId: "st-1", statusId: "so-1", comment: "" };
 const audio = { base64: "QUJD", mimeType: "audio/webm" };
@@ -35,6 +35,16 @@ test("confirm sends the edited form together with the recording that was transcr
     stageDefinitionId: "st-1", statusOptionId: "so-1", comment: "Pipe fixed, cladding pending.",
     audioBase64: "QUJD", mimeType: "audio/webm", voiceToken: "tok",
   });
+});
+
+test("polls until the transcription is ready, gives up after a minute, and stays under the 30 s speech limit", async () => {
+  let calls = 0;
+  const got = await waitForTranscription(async () => (++calls < 3 ? { status: "pending" } : t), async () => {});
+  assert.equal(got, t);
+  assert.equal(calls, 3);
+  let clock = 0;
+  await assert.rejects(waitForTranscription(async () => ({ status: "pending" }), async (ms) => { clock += ms; }, () => clock), /too long/);
+  assert.ok(MAX_RECORDING_MS < 30_000);
 });
 
 test("recording format per browser, and language names", () => {

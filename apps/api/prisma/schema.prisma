@@ -522,6 +522,26 @@ model SiteStageEvent {
   voiceNote         SiteStageEventVoice?
 }
 
+model VoiceTranscriptionJob {
+  /// Short-lived (10 min) holding row between "transcribe" and "confirm". Deleted on confirm; expired rows are
+  /// pruned on the next recording. No foreign keys: nothing else depends on it.
+  id                  String   @id
+  siteId              String
+  userId              String
+  audioSha256         String
+  callbackTokenSha256 String
+  /// pending | done | failed
+  status              String   @default("pending")
+  language            String?
+  nativeText          String?
+  english             String?
+  failureStatus       Int?
+  expiresAt           DateTime
+  createdAt           DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
 /// Set when a status update was spoken: the original recording and the native-language transcript.
 /// Staff only - never exposed to customers (their timeline shows only the confirmed English comment).
 model SiteStageEventVoice {

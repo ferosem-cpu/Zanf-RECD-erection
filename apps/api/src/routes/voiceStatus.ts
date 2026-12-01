@@ -1,13 +1,18 @@
 /** Staff-only voice status updates, mounted under /sites. Same permission and vendor scope as
- *  POST /sites/:id/stage-events. transcribe stores nothing; confirm stores audio + event together. */
+ *  POST /sites/:id/stage-events.
+ *    transcribe: hands the recording to the Activepieces flow, returns a job id (the audio is not kept here)
+ *    jobs/:jobId: the worker's browser polls for the native transcript and English draft
+ *    confirm: stores audio + status event together
+ *  The flow's callback is a separate router (/voice-flow) with its own authentication. */
+import crypto from "node:crypto";
 import express, { Router, type ErrorRequestHandler, type RequestHandler, type Response } from "express";
 import { confirmVoiceStatusSchema, PERMISSION_KEY, VOICE_LANGUAGES, type VoiceLanguage } from "@recd/shared";
 import { requirePermission, type AuthenticatedRequest } from "../middleware/auth";
 import { asString } from "../lib/params";
 import type { CreatedStageEvent, SiteForStageEvent, StageEventInput, VoiceNoteInput } from "../services/stageEvents";
 import {
-  audioType, MAX_AUDIO_BYTES, readVoiceToken, sha256, signVoiceToken, suggestFields, VOICE_TOKEN_TTL_MS, VoiceUnavailableError,
-  type Lookup, type StageLookup, type Transcriber,
+  audioType, JOB_TTL_MS, matchStageStatus, MAX_AUDIO_BYTES, readFlowResult, readVoiceToken, sha256, signVoiceToken, suggestFields,
+  VOICE_NOT_UNDERSTOOD, VOICE_TOKEN_TTL_MS, VOICE_UNAVAILABLE, type Lookup, type StageLookup, type VoiceFlow, type VoiceJobStore,
 } from "../services/voiceStatus";
 
 export interface VoiceNoteRecord {
@@ -23,7 +28,8 @@ export interface VoiceStatusDeps {
   authenticate: RequestHandler;
   findSite(id: string): Promise<SiteForStageEvent | null>;
   lookups(): Promise<{ stages: StageLookup[]; statuses: Lookup[] }>;
-  transcribe: Transcriber;
+  flow: VoiceFlow;
+  jobs: VoiceJobStore;
   storage: {
     configured(): boolean;
     save(name: string, mimeType: string, bytes: Buffer): Promise<string>;
@@ -33,6 +39,26 @@ export interface VoiceStatusDeps {
   createStageEvent(siteId: string, data: StageEventInput, userId: string, voice: VoiceNoteInput): Promise<CreatedStageEvent>;
   notify(site: SiteForStageEvent, event: CreatedStageEvent): Promise<void>;
   listVoiceNotes(siteId: string): Promise<VoiceNoteRecord[]>;
+}
+
+const same = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y); };
+
+/** The Activepieces flow's result. Not a user route: it needs the shared callback secret AND the job's one-time token. */
+export function createVoiceFlowCallbackRouter(deps: { secret: () => string | undefined; jobs: VoiceJobStore }): Router {
+  const router = Router();
+  router.post("/callback", async (req, res) => {
+    const secret = deps.secret();
+    if (!secret) return void res.status(503).json({ error: "Not configured" });
+    if (!same(req.header("x-voice-flow-secret") ?? "", secret)) return void res.status(401).json({ error: "Unauthorised" });
+    const payload = (req.body ?? {}) as Record<string, unknown>;
+    const job = typeof payload.jobId === "string" ? await deps.jobs.get(payload.jobId) : null;
+    if (!job || job.expiresAt.getTime() <= Date.now() || !same(sha256(Buffer.from(req.header("x-voice-callback-token") ?? "")), job.callbackTokenSha256)) {
+      return void res.status(404).json({ error: "Unknown job" });
+    }
+    if (!(await deps.jobs.complete(job.id, readFlowResult(payload)))) return void res.status(409).json({ error: "Already received" });
+    res.json({ ok: true });
+  });
+  return router;
 }
 
 export function createVoiceStatusRouter(deps: VoiceStatusDeps): Router {
@@ -62,29 +88,52 @@ export function createVoiceStatusRouter(deps: VoiceStatusDeps): Router {
       const language = typeof req.query.language === "string" ? req.query.language : "";
       const languageHint = (VOICE_LANGUAGES as readonly string[]).includes(language) ? (language as VoiceLanguage) : null;
 
-      const { stages, statuses } = await deps.lookups();
-      let result;
-      try {
-        result = await deps.transcribe({ audio, geminiMimeType: type.gemini, languageHint, stages, statuses });
-      } catch (err) {
-        if (err instanceof VoiceUnavailableError) return void res.status(503).json({ error: err.message });
-        throw err;
-      }
-      if (!result.english) return void res.status(422).json({ error: "No speech was heard. Please record again." });
+      if (!deps.flow.configured()) return void res.status(503).json({ error: VOICE_UNAVAILABLE });
 
-      res.json({
-        language: result.language,
-        nativeText: result.nativeText,
-        english: result.english,
-        suggestion: suggestFields(result, stages, statuses, site.currentStageId),
-        voiceToken: signVoiceToken({
-          userId: req.auth!.userId, siteId: site.id, audioSha256: sha256(audio),
-          language: result.language, nativeText: result.nativeText, englishDraft: result.english,
-          expiresAt: Date.now() + VOICE_TOKEN_TTL_MS,
-        }),
+      const jobId = crypto.randomUUID();
+      const callbackToken = crypto.randomBytes(32).toString("hex");
+      await deps.jobs.create({
+        id: jobId, siteId: site.id, userId: req.auth!.userId, audioSha256: sha256(audio), callbackTokenSha256: sha256(Buffer.from(callbackToken)),
+        status: "pending", language: null, nativeText: null, english: null, failureStatus: null, expiresAt: new Date(Date.now() + JOB_TTL_MS),
       });
+      try {
+        await deps.flow.send({ jobId, callbackToken, audio, dataUrlType: type.dataUrlType, languageHint });
+      } catch (err) {
+        console.warn("voice-status: the flow did not accept the recording (" + (err instanceof Error ? err.name : "unknown") + ")");
+        await deps.jobs.remove(jobId);
+        return void res.status(503).json({ error: VOICE_UNAVAILABLE });
+      }
+      res.status(202).json({ jobId });
     },
   );
+
+  router.get("/:id/voice-status/jobs/:jobId", ...canWrite, async (req: AuthenticatedRequest, res) => {
+    const site = await scopedSite(req, res);
+    if (!site) return;
+    const job = await deps.jobs.get(asString(req.params.jobId));
+    if (!job || job.siteId !== site.id || job.userId !== req.auth!.userId || job.expiresAt.getTime() <= Date.now()) {
+      return void res.status(404).json({ error: "This recording has expired. Please record again." });
+    }
+    if (job.status === "pending") return void res.status(202).json({ status: "pending" });
+    if (job.status === "failed") {
+      const refused = job.failureStatus === 400 || job.failureStatus === 422;
+      return void res.status(refused ? 422 : 503).json({ error: refused ? VOICE_NOT_UNDERSTOOD : VOICE_UNAVAILABLE });
+    }
+    if (!job.english) return void res.status(422).json({ error: "No speech was heard. Please record again." });
+    const { stages, statuses } = await deps.lookups();
+    res.json({
+      status: "done",
+      language: job.language ?? "other",
+      nativeText: job.nativeText ?? "",
+      english: job.english,
+      suggestion: suggestFields(matchStageStatus(job.english), stages, statuses, site.currentStageId),
+      voiceToken: signVoiceToken({
+        jobId: job.id, userId: job.userId, siteId: job.siteId, audioSha256: job.audioSha256,
+        language: job.language ?? "other", nativeText: job.nativeText ?? "", englishDraft: job.english,
+        expiresAt: Date.now() + VOICE_TOKEN_TTL_MS,
+      }),
+    });
+  });
 
   router.post("/:id/voice-status", ...canWrite, async (req: AuthenticatedRequest, res) => {
     const parsed = confirmVoiceStatusSchema.safeParse(req.body);
@@ -126,6 +175,7 @@ export function createVoiceStatusRouter(deps: VoiceStatusDeps): Router {
       console.error("voice-status: saving the update failed (" + ((err as { code?: string }).code ?? (err as Error).name) + ")");
       return void res.status(500).json({ error: "The update could not be saved." });
     }
+    await deps.jobs.remove(claims.jobId).catch(() => undefined);
     // The update is saved; a notification problem must not make the worker post it twice.
     await deps.notify(site, event).catch(() => console.warn("voice-status: notification failed"));
     res.status(201).json(event);

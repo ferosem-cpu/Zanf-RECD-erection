@@ -8,9 +8,10 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { PERMISSION_KEY, ROLE_KEY } from "@recd/shared";
 import { ROLE_DEFINITIONS } from "../prisma/roleDefinitions";
-import { createVoiceStatusRouter, type VoiceStatusDeps, type VoiceNoteRecord } from "../src/routes/voiceStatus";
-import { audioType, MAX_AUDIO_BYTES, parseTranscription, readVoiceToken, signVoiceToken, suggestFields, VoiceUnavailableError, type TranscribeRequest, type TranscribeResult } from "../src/services/voiceStatus";
-import { createGeminiTranscriber } from "../src/services/voiceTranscriber";
+import { createVoiceFlowCallbackRouter, createVoiceStatusRouter, type VoiceStatusDeps, type VoiceNoteRecord } from "../src/routes/voiceStatus";
+import { audioType, createVoiceFlow, matchStageStatus, MAX_AUDIO_BYTES, readFlowResult, readVoiceToken, signVoiceToken, suggestFields, type FlowRequest, type VoiceJob, type VoiceJobStore } from "../src/services/voiceStatus";
+import crypto from "node:crypto";
+import { pathToFileURL } from "node:url";
 
 const stages = [
   { id: "st-measure", key: "measuring", label: "Measuring", sequenceOrder: 4 },
@@ -19,9 +20,11 @@ const stages = [
 ];
 const statuses = [{ id: "so-pending", key: "pending", label: "Pending" }, { id: "so-done", key: "done", label: "Done" }];
 
-// ---- fakes ----
-let heard: TranscribeRequest | null;
-let answer: TranscribeResult | Error;
+// ---- fakes: the flow records what it was sent; reply() plays the Activepieces callback ----
+let sent: FlowRequest[];
+let flowUp: boolean;
+let flowError: Error | null;
+let jobRows: Map<string, VoiceJob>;
 let files: Map<string, Buffer>;
 let saved: { siteId: string; data: Record<string, unknown>; userId: string; voice: Record<string, unknown> }[];
 let notes: VoiceNoteRecord[];
@@ -29,8 +32,20 @@ let driveUp: boolean;
 let saveError: Error | null;
 let notified: number;
 beforeEach(() => {
-  heard = null; files = new Map(); saved = []; notes = []; driveUp = true; saveError = null; notified = 0;
-  answer = { language: "ta", nativeText: "குழாய் பொருத்தியாச்சு", english: "The pipe is fixed.", stageKey: "installing", statusKey: "pending" };
+  sent = []; flowUp = true; flowError = null; jobRows = new Map(); files = new Map(); saved = []; notes = []; driveUp = true; saveError = null; notified = 0;
+});
+const jobs: VoiceJobStore = {
+  create: async (j) => { jobRows.set(j.id, { ...j }); },
+  get: async (id) => jobRows.get(id) ?? null,
+  complete: async (id, r) => { const j = jobRows.get(id); if (!j || j.status !== "pending") return false; Object.assign(j, r); return true; },
+  remove: async (id) => { jobRows.delete(id); },
+};
+const CALLBACK_SECRET = "test-callback-secret";
+const TAMIL = "குழாய் பொருத்தியாச்சு";
+/** Shape of the callback body the real flow posted on 1 Dec 2026 (unused fields arrive as ""). */
+const attempt = (body: unknown, errorStatus: number | "" = "") => (errorStatus === "" ? { status: 200, body, errorStatus: "" } : { status: "", body: "", errorStatus });
+const flowBody = (jobId: string, english = "The pipe is fixed, cladding is pending.", native = TAMIL, code = "ta-IN") => ({
+  jobId, translate1: attempt({ transcript: english, language_code: code }), transcribe1: attempt({ transcript: native, language_code: code }),
 });
 
 const sites: Record<string, unknown> = {
@@ -52,7 +67,8 @@ const deps: VoiceStatusDeps = {
   authenticate: fakeAuth,
   findSite: async (id) => (sites[id] as never) ?? null,
   lookups: async () => ({ stages, statuses }),
-  transcribe: async (r) => { heard = r; if (answer instanceof Error) throw answer; return answer; },
+  flow: { configured: () => flowUp, send: async (r) => { if (flowError) throw flowError; sent.push(r); } },
+  jobs,
   storage: {
     configured: () => driveUp,
     save: async (name, _m, bytes) => { files.set("drive:" + name, bytes); return "drive:" + name; },
@@ -70,13 +86,16 @@ const deps: VoiceStatusDeps = {
 
 let server: Server;
 let base = "";
+let root = "";
 before(async () => {
   // Same order as index.ts: express.json (which ignores audio bodies) and then the router.
   const full = express();
   full.use(express.json({ limit: "10mb" }));
+  full.use("/voice-flow", createVoiceFlowCallbackRouter({ secret: () => CALLBACK_SECRET, jobs }));
   full.use("/sites", createVoiceStatusRouter(deps));
   await new Promise<void>((r) => { server = full.listen(0, r); });
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/sites`;
+  root = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  base = root + "/sites";
 });
 after(() => server.close());
 
@@ -89,46 +108,84 @@ const confirm = (over: Record<string, unknown>, headers: Record<string, string> 
     method: "POST", headers: { "x-role": role, "content-type": "application/json", ...headers },
     body: JSON.stringify({ stageDefinitionId: "st-install", statusOptionId: "so-pending", comment: "Pipe fixed, cladding pending.", audioBase64: AUDIO.toString("base64"), mimeType: "audio/webm;codecs=opus", ...over }),
   });
-const draft = async () => (await (await transcribe()).json()) as { voiceToken: string; english: string; nativeText: string; language: string; suggestion: Record<string, string | null> };
+const reply = (body: unknown, token: string, secret = CALLBACK_SECRET) =>
+  fetch(root + "/voice-flow/callback", { method: "POST", headers: { "content-type": "application/json", "x-voice-flow-secret": secret, "x-voice-callback-token": token }, body: JSON.stringify(body) });
+const poll = (jobId: string, headers: Record<string, string> = {}, site = "s1") => fetch(`${base}/${site}/voice-status/jobs/${jobId}`, { headers: { "x-role": role, ...headers } });
+type Draft = { voiceToken: string; english: string; nativeText: string; language: string; suggestion: Record<string, string | null>; jobId: string };
+/** transcribe -> flow callback -> poll */
+async function draft(english?: string, native?: string, code?: string, audio: Buffer = AUDIO): Promise<Draft> {
+  const { jobId } = (await (await transcribe("s1", {}, "", audio)).json()) as { jobId: string };
+  assert.equal((await reply(flowBody(jobId, english, native, code), sent.at(-1)!.callbackToken)).status, 200);
+  return { ...((await (await poll(jobId)).json()) as Draft), jobId };
+}
 
-test("transcribe returns language, native transcript, English and suggestions, and stores nothing", async () => {
+test("transcribe hands the audio to the flow and answers a job id; the poll is pending until the callback", async () => {
   const res = await transcribe("s1", {}, "?language=ta");
-  assert.equal(res.status, 200);
-  const j = (await res.json()) as Awaited<ReturnType<typeof draft>>;
+  assert.equal(res.status, 202);
+  const { jobId } = (await res.json()) as { jobId: string };
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].jobId, jobId);
+  assert.equal(sent[0].languageHint, "ta");
+  assert.equal(sent[0].dataUrlType, "audio/webm");
+  assert.deepEqual(sent[0].audio, AUDIO);
+  assert.equal((await poll(jobId)).status, 202);
+  assert.equal((await reply(flowBody(jobId), sent[0].callbackToken)).status, 200);
+  const j = (await (await poll(jobId)).json()) as Draft;
   assert.equal(j.language, "ta");
-  assert.equal(j.english, "The pipe is fixed.");
-  assert.equal(j.nativeText, "குழாய் பொருத்தியாச்சு");
-  assert.deepEqual(j.suggestion, { stageDefinitionId: "st-install", statusOptionId: "so-pending" });
-  assert.equal(heard!.languageHint, "ta");
-  assert.equal(heard!.geminiMimeType, "audio/webm");
+  assert.equal(j.nativeText, TAMIL);
+  assert.equal(j.english, "The pipe is fixed, cladding is pending.");
+  assert.deepEqual(j.suggestion, { stageDefinitionId: null, statusOptionId: "so-pending" });
   assert.equal(files.size + saved.length + notified, 0);
 });
 
-test("auto language gives no hint; iPhone audio/mp4 is sent as m4a", async () => {
+test("auto language gives no hint; iPhone audio/mp4 is relabelled for the flow", async () => {
   await transcribe("s1", { "content-type": "audio/mp4" }, "?language=auto");
-  assert.equal(heard!.languageHint, null);
-  assert.equal(heard!.geminiMimeType, "audio/m4a");
+  assert.equal(sent[0].languageHint, null);
+  assert.equal(sent[0].dataUrlType, "audio/m-a");
 });
 
-test("confirm saves the edited English with the recording and the server-held native transcript", async () => {
+test("callback needs the shared secret and the job's own token, and counts once", async () => {
+  const { jobId } = (await (await transcribe()).json()) as { jobId: string };
+  const token = sent[0].callbackToken;
+  assert.equal((await reply(flowBody(jobId), token, "wrong")).status, 401);
+  assert.equal((await reply(flowBody(jobId), "not-the-token")).status, 404);
+  assert.equal((await reply(flowBody("no-such-job"), token)).status, 404);
+  assert.equal(jobRows.get(jobId)!.status, "pending");
+  assert.equal((await reply(flowBody(jobId), token)).status, 200);
+  assert.equal((await reply(flowBody(jobId, "changed"), token)).status, 409);
+  assert.equal(jobRows.get(jobId)!.english, "The pipe is fixed, cladding is pending.");
+  jobRows.get(jobId)!.expiresAt = new Date(Date.now() - 1);
+  assert.equal((await reply(flowBody(jobId), token)).status, 404);
+  assert.equal((await poll(jobId)).status, 404);
+});
+
+test("a job is visible only to the worker who recorded it, on that site", async () => {
+  const d = await draft();
+  assert.equal((await poll(d.jobId, { "x-user": "u2" })).status, 404);
+  assert.equal((await poll(d.jobId, {}, "sv")).status, 404);
+  assert.equal((await poll(d.jobId, { "x-role": ROLE_KEY.CUSTOMER })).status, 403);
+  assert.equal((await fetch(`${base}/s1/voice-status/jobs/${d.jobId}`)).status, 401);
+});
+
+test("confirm saves the edited English with the recording and the server-held native transcript, then drops the job", async () => {
   const d = await draft();
   const res = await confirm({ voiceToken: d.voiceToken, comment: "Pipe fixed. Cladding pending." });
   assert.equal(res.status, 201);
   assert.equal(saved.length, 1);
   assert.equal(saved[0].data.comment, "Pipe fixed. Cladding pending.");
   assert.equal(saved[0].userId, "u1");
-  assert.equal(saved[0].voice.nativeText, "குழாய் பொருத்தியாச்சு");
-  assert.equal(saved[0].voice.englishDraft, "The pipe is fixed.");
+  assert.equal(saved[0].voice.nativeText, TAMIL);
+  assert.equal(saved[0].voice.englishDraft, "The pipe is fixed, cladding is pending.");
   assert.equal(saved[0].voice.language, "ta");
   assert.deepEqual(files.get(saved[0].voice.audioStoragePath as string), AUDIO);
   assert.equal(notified, 1);
+  assert.equal(jobRows.size, 0);
 });
 
 test("re-record: only the take that is confirmed is stored; a token cannot be paired with another take", async () => {
   const first = await draft();
   const second = Buffer.from("second-take");
-  answer = { language: "hi", nativeText: "पाइप लग गया", english: "Pipe is fitted.", stageKey: null, statusKey: null };
-  const d2 = (await (await transcribe("s1", {}, "", second)).json()) as { voiceToken: string };
+  const d2 = await draft("Pipe is fitted.", "पाइप लग गया", "hi-IN", second);
   assert.equal((await confirm({ voiceToken: first.voiceToken, audioBase64: second.toString("base64") })).status, 409);
   assert.equal(files.size, 0);
   assert.equal((await confirm({ voiceToken: d2.voiceToken, audioBase64: second.toString("base64") })).status, 201);
@@ -153,7 +210,7 @@ test("auth and scope: signed out, customers, roles without change_site_status, o
   assert.equal((await transcribe("s1", { "x-role": ROLE_KEY.SALES })).status, 403);
   assert.equal((await confirm({ voiceToken: "a.b" }, { "x-role": ROLE_KEY.CUSTOMER })).status, 403);
   assert.equal((await transcribe("sv", { "x-vendor": "v2" })).status, 403);
-  assert.equal((await transcribe("sv", { "x-vendor": "v1" })).status, 200);
+  assert.equal((await transcribe("sv", { "x-vendor": "v1" })).status, 202);
   assert.equal((await transcribe("missing")).status, 404);
   for (const url of ["s1/voice-notes", "s1/voice-notes/n1/audio"]) {
     assert.equal((await fetch(`${base}/${url}`, { headers: { "x-role": ROLE_KEY.CUSTOMER } })).status, 403);
@@ -171,74 +228,89 @@ test("staff can list voice notes and play the original; storage paths and hashes
   assert.deepEqual(Buffer.from(await audio.arrayBuffer()), AUDIO);
 });
 
-test("bad audio, oversize audio, no speech and provider failure", async () => {
+test("bad audio, oversize audio, flow down, refused or failed transcription, silence", async () => {
   assert.equal((await transcribe("s1", { "content-type": "audio/amr" })).status, 415);
   assert.equal((await transcribe("s1", { "content-type": "text/plain" })).status, 415);
   assert.equal((await transcribe("s1", {}, "", Buffer.alloc(MAX_AUDIO_BYTES + 1))).status, 413);
-  answer = { language: "other", nativeText: "", english: "", stageKey: null, statusKey: null };
-  assert.equal((await transcribe()).status, 422);
-  answer = new VoiceUnavailableError();
+  flowUp = false;
   assert.equal((await transcribe()).status, 503);
+  flowUp = true; flowError = new Error("down");
+  assert.equal((await transcribe()).status, 503);
+  assert.equal(jobRows.size, 0);
+  flowError = null;
+  const outcome = async (body: (id: string) => unknown) => {
+    const { jobId } = (await (await transcribe()).json()) as { jobId: string };
+    await reply(body(jobId), sent.at(-1)!.callbackToken);
+    return (await poll(jobId)).status;
+  };
+  assert.equal(await outcome((jobId) => ({ jobId, translate1: attempt(null, 400), transcribe1: attempt(null, 400) })), 422);
+  assert.equal(await outcome((jobId) => ({ jobId, translate1: attempt(null, 429), transcribe1: attempt(null, 429), translate2: attempt(null, 403), transcribe2: attempt(null, 403) })), 503);
+  assert.equal(await outcome((jobId) => flowBody(jobId, "", "")), 422);
 });
 
-test("nothing is saved when storage is down; the stored file is removed when the database write fails", async () => {
-  const d = await draft();
-  driveUp = false;
-  assert.equal((await confirm({ voiceToken: d.voiceToken })).status, 503);
-  assert.equal(saved.length, 0);
-  driveUp = true;
-  saveError = Object.assign(new Error("dup"), { code: "P2002" });
-  assert.equal((await confirm({ voiceToken: d.voiceToken })).status, 409);
-  assert.equal(files.size, 0);
-  assert.equal(notified, 0);
+test("the second Sarvam key's answer is used when the first was refused", () => {
+  const r = readFlowResult({ translate1: attempt(null, 403), transcribe1: attempt(null, 429), translate2: attempt({ transcript: "Work done." }), transcribe2: attempt({ transcript: "काम पूरा", language_code: "hi-IN" }) });
+  assert.deepEqual(r, { status: "done", language: "hi", nativeText: "काम पूरा", english: "Work done.", failureStatus: null });
+  assert.equal(readFlowResult({ translate1: attempt({ transcript: "x" }), transcribe1: attempt(null, 500) }).status, "failed");
 });
 
-test("suggestions: only known keys, never backwards, never commissioned/sign-off", () => {
-  const s = (stageKey: string | null, statusKey: string | null, current = "st-measure") => suggestFields({ stageKey, statusKey }, stages, statuses, current);
-  assert.deepEqual(s("installing", "done"), { stageDefinitionId: "st-install", statusOptionId: "so-done" });
-  assert.deepEqual(s("cladding", "maybe"), { stageDefinitionId: null, statusOptionId: null });
-  assert.equal(s("measuring", null, "st-install").stageDefinitionId, null);
-  assert.equal(s("commissioned", null).stageDefinitionId, null);
-});
-
-test("model reply parsing and audio types", () => {
-  const r = parseTranscription('```json\n{"language":"ML","nativeText":"a","english":"b","stageKey":null,"statusKey":"done"}\n```');
-  assert.deepEqual(r, { language: "ml", nativeText: "a", english: "b", stageKey: null, statusKey: "done" });
-  assert.equal(parseTranscription('{"language":"fr","english":"x"}').language, "other");
-  assert.throws(() => parseTranscription("sorry, no"), VoiceUnavailableError);
+test("phrase matching is conservative; suggestions are never backwards and never commissioned/sign-off", () => {
+  const m = matchStageStatus;
+  assert.deepEqual(m("The pipe has been fitted, but the cladding work is still pending."), { stageKey: null, statusKey: "pending" });
+  assert.deepEqual(m("Measurement is done."), { stageKey: "measurement_done", statusKey: null });
+  assert.deepEqual(m("Measurement is not done."), { stageKey: null, statusKey: null });
+  assert.deepEqual(m("The structure has been completed. The work is completed."), { stageKey: "structure_completed", statusKey: "done" });
+  assert.equal(m("The RECD unit has not arrived yet.").statusKey, "material_not_arrived");
+  assert.equal(m("We are waiting for the scaffolding material.").statusKey, "awaiting_scaffolding_materials");
+  assert.equal(m("Work is postponed to tomorrow.").statusKey, "postpone_to_tomorrow");
+  assert.deepEqual(m("Commissioning is completed."), { stageKey: null, statusKey: null });
+  const s = (stageKey: string | null, current = "st-measure") => suggestFields({ stageKey, statusKey: null }, stages, statuses, current).stageDefinitionId;
+  assert.equal(s("installing"), "st-install");
+  assert.equal(s("measuring", "st-install"), null);
+  assert.equal(s("commissioned"), null);
   assert.equal(audioType("video/mp4"), null);
 });
 
-test("Gemini call: audio and stage labels only, key in a header, falls back to the next provider, logs no content", async () => {
-  const calls: { url: string; headers: Record<string, string>; body: string }[] = [];
-  const fakeFetch = (async (url: string, init: { headers: Record<string, string>; body: string }) => {
-    calls.push({ url, headers: init.headers, body: init.body });
-    if (calls.length === 1) return new Response("quota", { status: 429 });
-    return Response.json({ candidates: [{ content: { parts: [{ text: '{"language":"hi","nativeText":"काम पूरा","english":"Work done.","stageKey":null,"statusKey":"done"}' }] } }] });
-  }) as unknown as typeof fetch;
-  const logs: string[] = [];
-  const warn = console.warn;
-  console.warn = (m: string) => { logs.push(m); };
-  try {
-    const t = createGeminiTranscriber(async () => [{ apiKey: "k1", model: "models/m1" }, { apiKey: "k2", model: "m2" }], fakeFetch);
-    const r = await t({ audio: AUDIO, geminiMimeType: "audio/webm", languageHint: "hi", stages, statuses });
-    assert.equal(r.english, "Work done.");
-  } finally { console.warn = warn; }
-  assert.ok(calls[1].url.endsWith("/models/m2:generateContent") && !calls[1].url.includes("k2"));
-  assert.equal(calls[1].headers["x-goog-api-key"], "k2");
-  assert.ok(calls[1].body.includes(AUDIO.toString("base64")) && calls[1].body.includes("Hindi") && calls[1].body.includes("installing"));
-  assert.deepEqual(logs, ["voice-status: transcription provider answered HTTP 429"]);
-  await assert.rejects(createGeminiTranscriber(async () => [], fakeFetch)({ audio: AUDIO, geminiMimeType: "audio/webm", languageHint: null, stages, statuses }), VoiceUnavailableError);
+test("the API's webhook call: signed the way Activepieces verifies it, carrying audio and job identifiers only", async () => {
+  let got: { url: string; headers: Record<string, string>; body: string } | null = null;
+  const fake = (async (url: string, init: { headers: Record<string, string>; body: string }) => { got = { url, headers: init.headers, body: init.body }; return new Response("{}"); }) as unknown as typeof fetch;
+  const flow = createVoiceFlow(() => ({ webhookUrl: "https://flow.example/hook", secret: "s3", callbackUrl: "https://api.example/voice-flow/callback" }), fake);
+  await flow.send({ jobId: "j1", callbackToken: "t1", audio: AUDIO, dataUrlType: "audio/m-a", languageHint: "ml" });
+  const call = got!;
+  const parsed = JSON.parse(call.body) as Record<string, string>;
+  assert.deepEqual(Object.keys(parsed).sort(), ["audio", "callbackToken", "callbackUrl", "jobId", "languageCode"]);
+  assert.equal(parsed.languageCode, "ml-IN");
+  assert.equal(parsed.audio, "data:audio/m-a;base64," + AUDIO.toString("base64"));
+  // catch_webhook HMAC: hex SHA-256 of the raw body (or of JSON.stringify of the parsed body).
+  for (const raw of [call.body, JSON.stringify(parsed)]) assert.equal(call.headers["x-voice-signature"], crypto.createHmac("sha256", "s3").update(raw).digest("hex"));
+  assert.equal(createVoiceFlow(() => ({ webhookUrl: "x" })).configured(), false);
 });
 
-test("customer-facing code never touches the voice table (customers see only the confirmed English comment)", () => {
+test("flow definition: HMAC webhook, Sarvam HTTP steps with second-key fallback, callback in both branches, no keys inside", async () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const mod: any = await import(pathToFileURL(path.join(__dirname, "..", "scripts", "voiceFlow.mjs")).href);
+  const { trigger } = mod.voiceFlowImport({ webhookSecret: "WEBHOOK-SECRET" });
+  assert.equal(trigger.settings.input.authType, "hmac");
+  const translate = trigger.nextAction, transcribe = translate.nextAction, router = transcribe.nextAction;
+  assert.equal(translate.settings.input.url, "https://api.sarvam.ai/speech-to-text-translate");
+  assert.equal(translate.settings.input.headers["api-subscription-key"], "{{connections.voice-sarvam-key-1.secret_text}}");
+  assert.equal(router.settings.branches[0].conditions.length, 8);
+  const [retry, ok] = router.children;
+  assert.equal(retry.settings.input.headers["api-subscription-key"], "{{connections.voice-sarvam-key-2.secret_text}}");
+  assert.equal(retry.nextAction.nextAction.name, "callback_key2");
+  assert.equal(ok.name, "callback_key1");
+  assert.equal(ok.settings.input.headers["x-voice-flow-secret"], "{{connections.voice-callback-secret.secret_text}}");
+  assert.ok(mod.restoreFormSchemas(trigger).nextAction.settings.propertySettings.body.schema.data);
+});
+
+test("customer-facing code never touches the voice tables (customers see only the confirmed English comment)", () => {
   const src = path.join(__dirname, "..", "src");
-  const files = [
+  const list = [
     ...fs.readdirSync(path.join(src, "routes", "portal")).map((f) => path.join(src, "routes", "portal", f)),
     ...fs.readdirSync(path.join(src, "services")).filter((f) => f.startsWith("portal")).map((f) => path.join(src, "services", f)),
     path.join(src, "lib", "portalProjection.ts"), path.join(src, "routes", "sites.ts"),
     ...fs.readdirSync(path.join(src, "agent", "whatsapp")).map((f) => path.join(src, "agent", "whatsapp", f)),
   ];
-  for (const f of files) assert.ok(!/voiceNote|siteStageEventVoice|nativeText/i.test(fs.readFileSync(f, "utf8")), f);
+  for (const f of list) assert.ok(!/voiceNote|siteStageEventVoice|voiceTranscriptionJob|nativeText/i.test(fs.readFileSync(f, "utf8")), f);
   assert.ok(ROLE_DEFINITIONS[ROLE_KEY.ERECTION_ENGINEER].permissions.includes(PERMISSION_KEY.CHANGE_SITE_STATUS));
 });

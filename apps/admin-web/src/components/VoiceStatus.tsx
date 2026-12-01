@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/apiClient";
-import { applyTranscription, languageLabel, LANGUAGE_CHOICES, MAX_RECORDING_MS, pickRecordingType, type FormFields, type Transcription, type VoiceDraft } from "@/lib/voiceStatus";
+import { applyTranscription, languageLabel, LANGUAGE_CHOICES, MAX_RECORDING_MS, pickRecordingType, waitForTranscription, type FormFields, type Transcription, type VoiceDraft } from "@/lib/voiceStatus";
 
 function toBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -72,12 +72,13 @@ export default function VoiceStatus({ siteId, form, draft, onTranscribed, onDisc
   async function send(blob: Blob) {
     setPhase("working");
     try {
-      const t = await api<Transcription>(`/sites/${siteId}/voice-status/transcribe?language=${language}`, {
+      const { jobId } = await api<{ jobId: string }>(`/sites/${siteId}/voice-status/transcribe?language=${language}`, {
         method: "POST",
         headers: { "Content-Type": blob.type },
         body: blob,
-        timeoutMs: 90_000,
+        timeoutMs: 45_000,
       });
+      const t = await waitForTranscription(() => api<Transcription | { status: "pending" }>(`/sites/${siteId}/voice-status/jobs/${jobId}`, { timeoutMs: 15_000 }));
       const audio = { base64: await toBase64(blob), mimeType: blob.type };
       if (!alive.current) return;
       // A re-record starts again from the values the worker had before the first take.
@@ -112,7 +113,7 @@ export default function VoiceStatus({ siteId, form, draft, onTranscribed, onDisc
           {LANGUAGE_CHOICES.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
         </select>
       </div>
-      {phase === "recording" && <p className="text-xs text-red-600">Recording… speak, then press Stop (up to one minute).</p>}
+      {phase === "recording" && <p className="text-xs text-red-600">Recording… speak, then press Stop (it stops by itself after 28 seconds).</p>}
       {error && <p role="alert" className="text-xs text-red-600">{error}</p>}
       {draft && phase === "idle" && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-gray-800 space-y-1">

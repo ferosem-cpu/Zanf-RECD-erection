@@ -9,7 +9,25 @@ export const LANGUAGE_CHOICES = [
   { value: "en", label: "English" },
 ] as const;
 
-export const MAX_RECORDING_MS = 60_000;
+/** Sarvam's real-time API refuses audio of 30 seconds or more. */
+export const MAX_RECORDING_MS = 28_000;
+export const POLL_EVERY_MS = 1_500;
+export const POLL_FOR_MS = 60_000;
+
+/** Asks until the transcription is ready. Failures are thrown by `fetchJob` itself (the API answers 4xx/5xx). */
+export async function waitForTranscription(
+  fetchJob: () => Promise<Transcription | { status: "pending" }>,
+  sleep: (ms: number) => Promise<unknown> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  now: () => number = Date.now,
+): Promise<Transcription> {
+  const until = now() + POLL_FOR_MS;
+  while (now() < until) {
+    await sleep(POLL_EVERY_MS);
+    const job = await fetchJob();
+    if ("english" in job) return job;
+  }
+  throw new Error("The translation is taking too long. Record again, or type the update.");
+}
 export const languageLabel = (code: string) => LANGUAGE_CHOICES.find((l) => l.value === code)?.label ?? "Other language";
 
 export interface FormFields { stageId: string; statusId: string; comment: string }
