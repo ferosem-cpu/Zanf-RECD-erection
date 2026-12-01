@@ -986,7 +986,7 @@ export default function SiteDetailPage() {
               <label className="block text-xs text-gray-500 mb-1">Comment</label>
               <textarea
                 required
-                rows={2}
+                rows={voiceDraft ? 6 : 2}
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
                 placeholder="What happened on site?"
                 value={comment}
