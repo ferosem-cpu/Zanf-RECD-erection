@@ -15,6 +15,7 @@ interface CustomerSite {
     id: string;
     address: string | null;
     companyName: string | null;
+    archivedAt?: string | null;
     currentStage: { label: string };
     assignedEngineer: { name: string } | null;
     vendor: { name: string } | null;
@@ -41,6 +42,7 @@ export default function CustomerDetailPage() {
   const [customer, setCustomer] = useState<CustomerDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
 
   const load = useCallback(() => {
     if (!id) return;
@@ -69,6 +71,10 @@ export default function CustomerDetailPage() {
 
   const contact = customer.contacts[0];
   const sitesCount = customer.orders.filter((o) => o.site).length;
+  // Archived = the order's site is archived (finished + fully paid). Orders without a site stay active.
+  const archivedOrders = customer.orders.filter((o) => o.site?.archivedAt);
+  const activeOrders = customer.orders.filter((o) => !o.site?.archivedAt);
+  const shownOrders = showArchived ? archivedOrders : activeOrders;
 
   return (
     <div className="space-y-6 max-w-4xl" data-testid="customer-detail-page">
@@ -122,17 +128,31 @@ export default function CustomerDetailPage() {
 
       <section>
         <div className="flex items-center justify-between mb-2">
-          <h2 className="text-sm font-medium text-gray-600">Sites for {customer.name}</h2>
-          {canManage && (
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-sm font-medium text-gray-600">
+              {showArchived ? "Archived sites" : "Sites"} for {customer.name}
+            </h2>
+            <div className="inline-flex rounded-lg border border-gray-300 p-0.5 text-xs" role="group" data-testid="customer-sites-archive-toggle">
+              <button type="button" onClick={() => setShowArchived(false)} aria-pressed={!showArchived}
+                className={`rounded-md px-2.5 py-1 ${!showArchived ? "bg-gray-900 text-white" : "text-gray-700"}`}>Active ({activeOrders.length})</button>
+              <button type="button" onClick={() => setShowArchived(true)} aria-pressed={showArchived}
+                className={`rounded-md px-2.5 py-1 ${showArchived ? "bg-gray-900 text-white" : "text-gray-700"}`}>Archived ({archivedOrders.length})</button>
+            </div>
+          </div>
+          {canManage && !showArchived && (
             <Link href={`/orders?customer=${customer.id}`} className="text-xs font-medium text-[var(--theme-accent)] whitespace-nowrap">
               + Add site
             </Link>
           )}
         </div>
-        {customer.orders.length === 0 && <p className="text-sm text-gray-400">No orders or sites for this customer yet.</p>}
-        {customer.orders.length > 0 && (
+        {shownOrders.length === 0 && (
+          <p className="text-sm text-gray-400">
+            {showArchived ? "No archived sites for this customer." : "No active orders or sites for this customer."}
+          </p>
+        )}
+        {shownOrders.length > 0 && (
           <div className="cards-mobile sm:grid sm:grid-cols-2 sm:gap-3 sm:space-y-0">
-            {customer.orders.map((o) => (
+            {shownOrders.map((o) => (
               <div key={o.id} className="data-card">
                 <div className="flex items-start justify-between gap-3 mb-2">
                   <Link href={`/orders/${o.id}`} className="font-mono text-xs font-semibold hover:underline" style={{ color: "var(--theme-primary)" }}>

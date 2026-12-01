@@ -242,3 +242,21 @@ test("order cards: multi-site submission - a location user gets only their own l
     assert.equal((await get("uBlr", "/orders/o_s_sub_m")).body.sites?.some((s: any) => s.name === "VRL Secret") ?? false, false);
   } finally { DB.sites.length = before.sites; DB.orders.length = before.orders; }
 });
+
+test("archive: a finished + fully paid (archived) site's order appears only under status=archived", async () => {
+  const before = { sites: DB.sites.length, orders: DB.orders.length };
+  try {
+    mkSite("ar1", "C1", null, { companyName: "Kaynes Hotel", archivedAt: new Date("2026-12-01"), currentStage: { key: "customer_signoff", label: "Customer sign-off", phase: "COMMISSIONING", sequenceOrder: 12 } });
+    mkSite("ar2", "C1", null, { companyName: "Still Running" });
+    const refs = async (q: string) => (await get("uAdmin", "/orders" + q)).body.orders.map((o: any) => o.reference);
+    assert.ok(!(await refs("")).includes("ORD-ar1"), "archived order hidden from the default list");
+    assert.ok(!(await refs("?status=closed")).includes("ORD-ar1"), "archived order hidden from Completed too");
+    assert.ok((await refs("")).includes("ORD-ar2"));
+    const arch = (await get("uAdmin", "/orders?status=archived")).body.orders;
+    assert.deepEqual(arch.map((o: any) => o.reference), ["ORD-ar1"]);
+    assert.equal(arch[0].archived, true);
+    const detail = (await get("uAdmin", "/orders/o_o_ar1")).body;
+    assert.equal(detail.sites[0].archived, true);
+    assert.ok((await refs("?status=all")).includes("ORD-ar1"), "complaint form still lists archived sites");
+  } finally { DB.sites.length = before.sites; DB.orders.length = before.orders; }
+});

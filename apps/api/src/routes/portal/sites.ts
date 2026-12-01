@@ -43,6 +43,8 @@ export function siteView(s: SiteFull) {
     updateStatus: last ? last.statusOption.label : null,
     lastUpdatedAt: iso(last?.createdAt ?? s.updatedAt),
     location: s.customerLocation?.name ?? null,
+    /** Finished and fully paid sites are archived by Zan-F (Dec 2026); the portal lists them under "Archived". */
+    archived: s.archivedAt != null,
     source: s.source === "portal" ? "Portal" : "Zan-F",
     version: s.updatedAt.toISOString(),
     contacts: s.contacts.map((c) => ({ id: c.id, name: c.name, phone: c.phone, email: c.email, designation: c.role })),

@@ -126,17 +126,26 @@ export const SITE_PREVIEW_MAX = 3;
 const sitePreview = (g: Group) => g.sites.slice(0, SITE_PREVIEW_MAX).map((s) => ({ id: s.id, name: s.name, address: s.address ?? null, city: cityOf(s), location: s.location ?? null }));
 const groupSummary = (g: Group) => {
   const done = g.sites.filter((s) => s.stage.seq >= 11).length;
-  return { sitePreview: sitePreview(g), id: g.id, reference: g.reference, orderNumbers: g.orderNumbers, customerPoNumber: g.po, orderDate: iso(g.date), source: g.source, siteCount: g.sites.length, commissionedCount: done, open: done < g.sites.length };
+  // An order is archived once every one of its (in-scope) sites is archived (finished + fully paid).
+  const archived = g.sites.length > 0 && g.sites.every((s) => s.archived);
+  return { sitePreview: sitePreview(g), id: g.id, reference: g.reference, orderNumbers: g.orderNumbers, customerPoNumber: g.po, orderDate: iso(g.date), source: g.source, siteCount: g.sites.length, commissionedCount: done, open: done < g.sites.length, archived };
 };
 
 portalRouter.get("/orders", h(async (req, res) => {
-  const q = z.object({ search: z.string().max(100).optional(), status: z.enum(["open", "closed"]).optional(), page: z.coerce.number().int().min(1).default(1) }).safeParse(req.query);
+  const q = z.object({ search: z.string().max(100).optional(), status: z.enum(["open", "closed", "archived", "all"]).optional(), page: z.coerce.number().int().min(1).default(1) }).safeParse(req.query);
   if (!q.success) return void bad(res, q.error);
   let groups = await loadGroups(myScope(req), filterFrom(myScope(req), req.query.location));
   const s = q.data.search?.toLowerCase();
   if (s) groups = groups.filter((g) => g.reference.toLowerCase().includes(s) || g.orderNumbers.some((n) => n.toLowerCase().includes(s)) || (g.po ?? "").toLowerCase().includes(s) || g.sites.some((x) => [x.name, x.address, cityOf(x), x.location].some((v) => (v ?? "").toLowerCase().includes(s))));
   const sums = groups.map(groupSummary);
-  const list = q.data.status ? sums.filter((g) => (q.data.status === "open") === g.open) : sums;
+  // Archived orders appear only under status=archived (and status=all, used by the complaint
+  // form so a finished site can still get an after-sales complaint); the list views hide them.
+  const list =
+    q.data.status === "all"
+      ? sums
+      : q.data.status === "archived"
+        ? sums.filter((g) => g.archived)
+        : sums.filter((g) => !g.archived && (!q.data.status || (q.data.status === "open") === g.open));
   const size = 20;
   ok(res, { orders: list.slice((q.data.page - 1) * size, q.data.page * size), page: q.data.page, pageCount: Math.max(1, Math.ceil(list.length / size)), resultCount: list.length });
 }));
