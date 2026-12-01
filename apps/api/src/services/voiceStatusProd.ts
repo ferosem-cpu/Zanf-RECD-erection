@@ -3,6 +3,8 @@ import { authenticate } from "../middleware/auth";
 import { prisma } from "../lib/prisma";
 import { createDriveFolder, deleteDriveFile, downloadDriveFile, driveConfigured, findDriveFolder, getDriveFolderId, uploadDriveFile } from "../lib/googleDrive";
 import { createVoiceFlowCallbackRouter, createVoiceStatusRouter } from "../routes/voiceStatus";
+import { createVoiceRetentionCronRouter } from "../routes/voiceRetentionCron";
+import { expireVoiceNotes } from "./voiceRetention";
 import { createStageEvent, findSiteForStageEvent, notifyStageEvent } from "./stageEvents";
 import { createVoiceFlow, type VoiceJobStore } from "./voiceStatus";
 
@@ -30,6 +32,21 @@ const jobs: VoiceJobStore = {
 };
 
 export const voiceFlowCallbackRouter = createVoiceFlowCallbackRouter({ secret: () => process.env.VOICE_FLOW_CALLBACK_SECRET, jobs });
+
+export const voiceRetentionCronRouter = createVoiceRetentionCronRouter({
+  secret: () => process.env.CRON_SECRET,
+  run: () => expireVoiceNotes({
+    now: new Date(),
+    store: {
+      listCreatedBefore: (cutoff, limit) => prisma.siteStageEventVoice.findMany({
+        where: { createdAt: { lt: cutoff } }, orderBy: { createdAt: "asc" }, take: limit, select: { id: true, audioStoragePath: true },
+      }),
+      remove: async (id) => { await prisma.siteStageEventVoice.deleteMany({ where: { id } }); },
+    },
+    removeFile: (path) => deleteDriveFile(path.slice("drive:".length)),
+    log: (message) => console.log(message),
+  }),
+});
 
 export const voiceStatusRouter = createVoiceStatusRouter({
   authenticate,

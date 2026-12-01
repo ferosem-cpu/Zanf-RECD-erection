@@ -158,7 +158,7 @@ Agent QA: `docs/agent-test-checklist.md`. History: `git log`.
 - Modules: Orders/Sites/SITC, Customers/Products/Vendors, Finance (quotations, invoices, POs,
   expenses, work orders, vendor bills), Accounting-Lite (ledgers, credit/debit notes, payments + TDS,
   GST aids), customer portal, notifications, reports, backups (Drive + Vercel cron).
-- Crons (`apps/api/vercel.json`): conversation cleanup 03:00 UTC, scheduled backup 19:30 UTC. Both
+- Crons (`apps/api/vercel.json`): conversation cleanup 03:00 UTC, scheduled backup 19:30 UTC, voice-note expiry 20:15 UTC. All
   fail closed without `CRON_SECRET`.
 - Company logo/signature (egress fix): `CompanySettings.logoDataUrl`/`signatoryDataUrl` are omitted from every
   Prisma query (global `omit`, preview feature `omitApi`, `lib/prisma.ts`); only `services/companyAssets.ts` reads them.

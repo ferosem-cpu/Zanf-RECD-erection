@@ -35,7 +35,7 @@ import { agentConversationsRouter } from "./routes/agentConversations";
 import { agentCronRouter } from "./routes/agentCron";
 import { backupRouter } from "./routes/backup";
 import { portalRouter } from "./routes/portal";
-import { voiceFlowCallbackRouter, voiceStatusRouter } from "./services/voiceStatusProd";
+import { voiceFlowCallbackRouter, voiceRetentionCronRouter, voiceStatusRouter } from "./services/voiceStatusProd";
 
 const app = express();
 
@@ -103,6 +103,7 @@ app.use("/agent", agentProvidersRouter);
 app.use("/whatsapp/mappings", whatsappMappingsRouter);
 app.use("/agent", agentConversationsRouter);
 app.use("/agent", agentCronRouter);
+app.use("/agent", voiceRetentionCronRouter);
 app.use("/backup", backupRouter);
 
 // Catches anything a route handler throws or rejects with (Express 5 forwards rejected
