@@ -21,6 +21,18 @@ export const sumAmounts = (rows: { amount: Prisma.Decimal }[]): Prisma.Decimal =
 
 const siteRef = { select: { id: true, companyName: true } } as const;
 
+export interface SiteRef { id: string; name: string | null }
+
+/** Distinct sites (by id), sorted by name, from any mix of nullable site records. */
+export function collectSites(list: Iterable<{ id: string; companyName: string | null } | null | undefined>): SiteRef[] {
+  const byId = new Map<string, SiteRef>();
+  for (const s of list) if (s && !byId.has(s.id)) byId.set(s.id, { id: s.id, name: s.companyName ?? null });
+  return [...byId.values()].sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "") || a.id.localeCompare(b.id));
+}
+
+/** siteId / siteName kept (first site) for older callers; `sites` is the full list. */
+const siteFields = (sites: SiteRef[]) => ({ sites, siteId: sites[0]?.id ?? null, siteName: sites[0]?.name ?? null });
+
 export interface FinanceRow {
   id: string;
   kind: "invoice" | "bill" | "payment" | "expense";
@@ -36,6 +48,9 @@ export interface FinanceRow {
   method?: string | null;
   reference?: string | null;
   overdue?: boolean;
+  /** Every site this record maps to: none, one or several. */
+  sites: SiteRef[];
+  /** First of `sites` (kept for compatibility). */
   siteId: string | null;
   siteName: string | null;
   orderNumber: string | null;
@@ -76,8 +91,7 @@ export async function openInvoiceRows(now: Date, customerId?: string): Promise<F
       dueDate: inv.dueDate,
       status: inv.status,
       overdue: isPastDue(inv.dueDate, now),
-      siteId: inv.order?.site?.id ?? null,
-      siteName: inv.order?.site?.companyName ?? null,
+      ...siteFields(collectSites([inv.order?.site])),
       orderNumber: inv.order?.orderNumber ?? null,
     };
   });
@@ -91,12 +105,13 @@ export async function openBillRows(now: Date): Promise<FinanceRow[]> {
       id: true, billNumber: true, status: true, total: true, billDate: true, dueDate: true,
       supplier: { select: { name: true } },
       payments: { select: { amount: true, tdsAmount: true } },
-      allocations: { select: { site: siteRef, order: { select: { orderNumber: true } } } },
+      allocations: { select: { site: siteRef, order: { select: { orderNumber: true, site: siteRef } } } },
     },
     orderBy: { billDate: "asc" },
   });
   return bills.map((b) => {
-    const site = b.allocations?.find((a) => a.site)?.site;
+    // An allocation names a site directly, or via its order's site.
+    const sites = collectSites((b.allocations ?? []).map((a) => a.site ?? a.order?.site));
     return {
       id: b.id,
       kind: "bill",
@@ -108,8 +123,7 @@ export async function openBillRows(now: Date): Promise<FinanceRow[]> {
       dueDate: b.dueDate,
       status: b.status,
       overdue: isPastDue(b.dueDate, now),
-      siteId: site?.id ?? null,
-      siteName: site?.companyName ?? null,
+      ...siteFields(sites),
       orderNumber: b.allocations?.find((a) => a.order)?.order?.orderNumber ?? null,
     };
   });
@@ -125,12 +139,15 @@ export async function receiptRows(from: Date, before?: Date): Promise<FinanceRow
       id: true, amount: true, tdsAmount: true, method: true, reference: true, receivedDate: true,
       customer: { select: { name: true } },
       allocations: { select: { invoice: { select: { id: true, invoiceNumber: true, order: { select: { orderNumber: true, site: siteRef } } } } } },
+      // Legacy single-invoice link, used when a receipt has no allocation rows.
+      invoice: { select: { order: { select: { orderNumber: true, site: siteRef } } } },
     },
     orderBy: { receivedDate: "desc" },
   });
   return payments.map((p) => {
     const invoices = (p.allocations ?? []).map((a) => a.invoice).filter(Boolean);
-    const order = invoices.find((i) => i.order)?.order;
+    const order = invoices.find((i) => i.order)?.order ?? p.invoice?.order ?? null;
+    const sites = collectSites([...invoices.map((i) => i.order?.site), p.invoice?.order?.site]);
     return {
       id: p.id,
       kind: "payment",
@@ -140,8 +157,7 @@ export async function receiptRows(from: Date, before?: Date): Promise<FinanceRow
       date: p.receivedDate,
       method: p.method,
       reference: p.reference,
-      siteId: order?.site?.id ?? null,
-      siteName: order?.site?.companyName ?? null,
+      ...siteFields(sites),
       orderNumber: order?.orderNumber ?? null,
       invoices: invoices.map((i) => ({ id: i.id, invoiceNumber: i.invoiceNumber })),
     };
@@ -167,8 +183,7 @@ export async function expenseRows(from: Date, before?: Date): Promise<FinanceRow
     amount: D(e.amount),
     date: e.expenseDate,
     method: e.method,
-    siteId: e.site?.id ?? null,
-    siteName: e.site?.companyName ?? null,
+    ...siteFields(collectSites([e.site])),
     orderNumber: e.site?.order?.orderNumber ?? null,
   }));
 }

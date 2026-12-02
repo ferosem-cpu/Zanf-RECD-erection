@@ -1,6 +1,6 @@
 import * as React from "react";
 import Link from "next/link";
-import { allowedHref, financeRecordHref, pretty } from "@/lib/dashboardDrilldown";
+import { allowedHref, financeHref, financeRecordHref, pretty, siteSummary, type SiteRef } from "@/lib/dashboardDrilldown";
 import { formatDate, formatINR, statusPillClass, BILL_STATUS_LABEL, INVOICE_STATUS_LABEL, PAYMENT_METHOD_LABEL } from "@/lib/finance";
 
 // Detail lists behind the dashboard numbers. A link is rendered only when the user can open the
@@ -17,7 +17,7 @@ export interface ComplaintItem {
 export interface FinanceItem {
   id: string; kind: "invoice" | "bill" | "payment" | "expense"; title: string; party: string | null; amount: string; total?: string;
   date: string; dueDate?: string | null; status?: string | null; method?: string | null; overdue?: boolean;
-  siteId: string | null; siteName: string | null; orderNumber: string | null; invoices?: { id: string; invoiceNumber: string }[];
+  sites?: SiteRef[]; siteId: string | null; siteName: string | null; orderNumber: string | null; invoices?: { id: string; invoiceNumber: string }[];
 }
 
 function MaybeLink({ href, perms, className, children }: { href: string; perms: readonly string[]; className?: string; children: React.ReactNode }) {
@@ -106,6 +106,67 @@ export function ComplaintList({ complaints, perms, empty }: { complaints: Compla
   );
 }
 
+/** Site names for one finance record or customer. Each name links to its site page only if the user may open it. */
+export function SiteNames({ sites, perms }: { sites: readonly SiteRef[] | null | undefined; perms: readonly string[] }) {
+  const s = siteSummary(sites);
+  if (s.kind === "none") return <span className="text-gray-400" data-testid="site-none">{s.text}</span>;
+  if (s.kind === "many") return <span title={sites!.map((x) => x.name || "Unnamed site").join(", ")} data-testid="site-many">{s.text}</span>;
+  return (
+    <span data-testid="site-names">
+      {sites!.map((x, n) => (
+        <React.Fragment key={x.id}>
+          {n > 0 && ", "}
+          <MaybeLink href={`/sites/${x.id}`} perms={perms}>{x.name || "Unnamed site"}</MaybeLink>
+        </React.Fragment>
+      ))}
+    </span>
+  );
+}
+
+export interface AgingRow {
+  customerId: string; customerName: string; outstanding: string; current: string; days0_30: string; days31_60: string; days61_90: string; days90Plus: string;
+  sites?: SiteRef[];
+}
+
+/** Receivables aging table on the finance dashboard: customer, their sites, buckets. */
+export function AgingTable({ rows, perms }: { rows: AgingRow[]; perms: readonly string[] }) {
+  return (
+    <div className="table-scroll">
+      <table className="w-full border-collapse text-sm">
+        <thead>
+          <tr className="bg-gray-50 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">
+            <th className="px-4 py-3">Customer</th>
+            <th className="px-4 py-3">Site</th>
+            <th className="px-4 py-3 text-right">Current</th>
+            <th className="px-4 py-3 text-right">0–30</th>
+            <th className="px-4 py-3 text-right">31–60</th>
+            <th className="px-4 py-3 text-right">61–90</th>
+            <th className="px-4 py-3 text-right">90+</th>
+            <th className="px-4 py-3 text-right">Total</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-100">
+          {rows.map((r) => (
+            <tr key={r.customerId}>
+              <td className="px-4 py-3">
+                <Link href={financeHref("receivables", { customerId: r.customerId })} className="record-link">{r.customerName}</Link>
+              </td>
+              <td className="px-4 py-3 min-w-[9rem]"><SiteNames sites={r.sites} perms={perms} /></td>
+              <td className="px-4 py-3 text-right">{formatINR(r.current)}</td>
+              <td className="px-4 py-3 text-right">{formatINR(r.days0_30)}</td>
+              <td className="px-4 py-3 text-right">{formatINR(r.days31_60)}</td>
+              <td className="px-4 py-3 text-right">{formatINR(r.days61_90)}</td>
+              <td className="px-4 py-3 text-right">{formatINR(r.days90Plus)}</td>
+              <td className="px-4 py-3 text-right font-semibold">{formatINR(r.outstanding)}</td>
+            </tr>
+          ))}
+          {rows.length === 0 && <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-400">No outstanding receivables.</td></tr>}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 const PARTY_LABEL = { invoice: "Customer", bill: "Vendor", payment: "Customer", expense: "Description" } as const;
 const DATE_LABEL = { invoice: "Invoice date", bill: "Bill date", payment: "Received", expense: "Spent on" } as const;
 
@@ -122,7 +183,9 @@ export function FinanceList({ rows, perms, empty }: { rows: FinanceItem[]; perms
         } else if (r.method) {
           fields.push({ label: "Method", value: PAYMENT_METHOD_LABEL[r.method] ?? r.method });
         }
-        if (r.siteId) fields.push({ label: "Site", value: <MaybeLink href={`/sites/${r.siteId}`} perms={perms}>{r.siteName || "Unnamed site"}</MaybeLink> });
+        // Older API payloads only had siteId/siteName; fall back to them so the column is never blank.
+        const sites = r.sites ?? (r.siteId ? [{ id: r.siteId, name: r.siteName }] : []);
+        fields.push({ label: sites.length === 1 ? "Site" : "Sites", value: <SiteNames sites={sites} perms={perms} /> });
         if (r.orderNumber) fields.push({ label: "Order", value: r.orderNumber });
         if (r.invoices?.length) {
           fields.push({

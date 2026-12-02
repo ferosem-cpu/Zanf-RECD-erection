@@ -7,7 +7,7 @@ import { asString, asOptionalString } from "../lib/params";
 import { settledFromAllocations } from "../services/settlement";
 import { ageingBucket } from "../services/ageing";
 import { denyExternalAccounts } from "../middleware/denyExternalAccounts";
-import { openInvoiceRows, openBillRows, receiptRows, expenseRows, sumAmounts, monthStart, monthKey, type FinanceRow } from "../services/financeFigures";
+import { collectSites, type SiteRef, openInvoiceRows, openBillRows, receiptRows, expenseRows, sumAmounts, monthStart, monthKey, type FinanceRow } from "../services/financeFigures";
 import { PAYABLE_BILL_STATUSES, billOutstanding } from "../services/payables";
 
 export const financeDashboardRouter = Router();
@@ -81,6 +81,7 @@ financeDashboardRouter.get("/reports/receivables", requirePermission(PERMISSION_
       paymentAllocations: { select: { amount: true, payment: { select: { amount: true, tdsAmount: true } } } },
       creditNotes: { where: { status: CREDIT_NOTE_STATUS.ISSUED }, select: { total: true } },
       customer: { select: { id: true, name: true } },
+      order: { select: { site: { select: { id: true, companyName: true } } } },
     },
   });
 
@@ -95,11 +96,13 @@ financeDashboardRouter.get("/reports/receivables", requirePermission(PERMISSION_
 
     let row = byCustomer.get(inv.customerId);
     if (!row) {
-      row = { customerId: inv.customerId, customerName: inv.customer.name, outstanding: new Prisma.Decimal(0), current: new Prisma.Decimal(0), days0_30: new Prisma.Decimal(0), days31_60: new Prisma.Decimal(0), days61_90: new Prisma.Decimal(0), days90Plus: new Prisma.Decimal(0) };
+      row = { customerId: inv.customerId, customerName: inv.customer.name, outstanding: new Prisma.Decimal(0), current: new Prisma.Decimal(0), days0_30: new Prisma.Decimal(0), days31_60: new Prisma.Decimal(0), days61_90: new Prisma.Decimal(0), days90Plus: new Prisma.Decimal(0), sites: [] as SiteRef[] };
       byCustomer.set(inv.customerId, row);
     }
     row.outstanding = row.outstanding.plus(balance);
     row[bucket] = row[bucket].plus(balance);
+    // Sites of the invoices that make up this balance (the same ones the customer's drill-down lists).
+    row.sites = collectSites([...row.sites.map((s: SiteRef) => ({ id: s.id, companyName: s.name })), inv.order?.site]);
   }
 
   res.json(Array.from(byCustomer.values()));
