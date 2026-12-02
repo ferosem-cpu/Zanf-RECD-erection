@@ -99,6 +99,21 @@ export function siteSummary(sites: readonly SiteRef[] | null | undefined): { kin
   return { kind: "list", text: sites!.map((s) => s.name || "Unnamed site").join(", ") };
 }
 
+export type SiteSource = "linked" | "description" | "none";
+
+export interface SiteDisplay { kind: "none" | "hint" | "list" | "many"; text: string; fromDescription: boolean }
+
+/** siteSummary plus the provenance. A payload without `siteSource` (older API) is treated as linked;
+ *  no sites with a hint shows the description snippet instead of "No site". */
+export function siteDisplay(sites: readonly SiteRef[] | null | undefined, source?: SiteSource | null, hint?: string | null): SiteDisplay {
+  const s = siteSummary(sites);
+  if (s.kind === "none") {
+    const h = (hint ?? "").trim();
+    return h ? { kind: "hint", text: h, fromDescription: false } : { ...s, fromDescription: false };
+  }
+  return { ...s, fromDescription: source === "description" };
+}
+
 /** The href if the user can open that page, else null (render plain text). */
 export function allowedHref(permissions: readonly string[], href: string): string | null {
   return canAccessPath(permissions, href.split("?")[0]) ? href : null;

@@ -160,3 +160,48 @@ test("the receivables ageing table on the dashboard shows each customer's sites"
   assert.ok(viewer.includes("Alpha Plant"));
   assert.deepEqual(siteHrefs(viewer), []);
 });
+
+// ---- Site "from description" display ----
+
+test("siteDisplay: linked, inferred, hint, none, and older payloads", () => {
+  const one = [S("s1", "Alpha Plant")];
+  assert.deepEqual(lib.siteDisplay(one, "linked", null), { kind: "list", text: "Alpha Plant", fromDescription: false });
+  assert.deepEqual(lib.siteDisplay(one, "description", null), { kind: "list", text: "Alpha Plant", fromDescription: true });
+  assert.equal(lib.siteDisplay(one, undefined).fromDescription, false, "older payload without siteSource = linked");
+  assert.deepEqual(lib.siteDisplay([], "none", "Supply of DG set"), { kind: "hint", text: "Supply of DG set", fromDescription: false });
+  assert.deepEqual(lib.siteDisplay([], "none", null), { kind: "none", text: "No site", fromDescription: false });
+  assert.deepEqual(lib.siteDisplay([], undefined, undefined), { kind: "none", text: "No site", fromDescription: false });
+  assert.deepEqual(lib.siteDisplay([], "none", "  "), { kind: "none", text: "No site", fromDescription: false }, "blank hint is no hint");
+  assert.equal(lib.siteDisplay([S("a", "A"), S("b", "B"), S("c", "C"), S("d", "D")], "description").text, "Multiple sites (4)");
+  assert.equal(lib.siteDisplay([S("a", "A"), S("b", "B"), S("c", "C"), S("d", "D")], "description").fromDescription, true);
+});
+
+const src = (sites: { id: string; name: string | null }[], siteSource?: "linked" | "description" | "none", siteHint?: string | null): FinanceItem => ({ ...withSites(sites), siteSource, siteHint });
+
+test("finance lists mark only inferred sites 'from description'; links still follow routeAccess", () => {
+  const rows = [src([S("s1", "Alpha Plant")], "linked", null), src([S("s2", "Beta Works")], "description", null), src([], "none", "Supply of 250 kVA set"), src([], "none", null), src([S("s3", "Old")])];
+  const owner = html(h(FinanceList, { rows, perms: OWNER, empty: "none" }));
+  assert.equal(owner.split("from description").length - 1, 1, "exactly one row is marked");
+  assert.ok(owner.includes("Supply of 250 kVA set"));
+  assert.ok(owner.includes('data-testid="site-hint"') && owner.includes("No site"), "snippet replaces 'No site' only when there is one");
+  assert.deepEqual(siteHrefs(owner), ["/sites/s1", "/sites/s2", "/sites/s3"]);
+  const viewer = html(h(FinanceList, { rows, perms: VIEWER, empty: "none" }));
+  assert.deepEqual(siteHrefs(viewer), [], "no link without site access");
+  assert.ok(viewer.includes("Beta Works") && viewer.includes("from description"));
+});
+
+test("several inferred sites collapse to 'Multiple sites (N)' and stay marked", () => {
+  const rows = [src([S("a", "A1"), S("b", "B1"), S("c", "C1"), S("d", "D1")], "description", null)];
+  const markup = html(h(FinanceList, { rows, perms: OWNER, empty: "none" }));
+  assert.ok(markup.includes("Multiple sites (4)") && markup.includes("from description") && markup.includes('title="A1, B1, C1, D1"'));
+});
+
+test("the ageing table marks inferred sites and shows a snippet instead of 'No site'", () => {
+  const row = { customerId: "c1", customerName: "Acme", outstanding: "10", current: "1", days0_30: "2", days31_60: "3", days61_90: "4", days90Plus: "0" };
+  const rows = [{ ...row, sites: [S("s1", "Alpha Plant")], siteSource: "description" as const, siteHint: null }, { ...row, customerId: "c2", customerName: "Zed", sites: [], siteSource: "none" as const, siteHint: "Service charges Oct" }, { ...row, customerId: "c3", customerName: "Old", sites: [S("s9", "Legacy")] }];
+  const owner = html(h(AgingTable, { rows, perms: OWNER }));
+  assert.equal(owner.split("from description").length - 1, 1);
+  assert.ok(owner.includes("Service charges Oct") && !owner.includes("No site"));
+  assert.deepEqual(siteHrefs(owner), ["/sites/s1", "/sites/s9"]);
+  assert.deepEqual(siteHrefs(html(h(AgingTable, { rows, perms: VIEWER }))), []);
+});

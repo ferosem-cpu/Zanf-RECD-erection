@@ -5,6 +5,7 @@ import { settledFromAllocations } from "./settlement";
 import { splitPayment } from "./paymentSplit";
 import { isPastDue } from "./ageing";
 import { PAYABLE_BILL_STATUSES, billOutstanding } from "./payables";
+import { SiteMatcher, type InferenceResult, type SiteSource } from "./siteFromDescription";
 
 /**
  * The records behind each Finance dashboard figure. The card total (GET /finance/summary and the
@@ -30,8 +31,40 @@ export function collectSites(list: Iterable<{ id: string; companyName: string | 
   return [...byId.values()].sort((a, b) => (a.name ?? "").localeCompare(b.name ?? "") || a.id.localeCompare(b.id));
 }
 
-/** siteId / siteName kept (first site) for older callers; `sites` is the full list. */
-const siteFields = (sites: SiteRef[]) => ({ sites, siteId: sites[0]?.id ?? null, siteName: sites[0]?.name ?? null });
+/** siteId / siteName kept (first site) for older callers; `sites` is the full list.
+ *  siteSource says where `sites` came from; siteHint is the description snippet shown when there is none. */
+export const siteFields = (sites: SiteRef[], siteSource: SiteSource = "linked", siteHint: string | null = null) => ({
+  sites, siteId: sites[0]?.id ?? null, siteName: sites[0]?.name ?? null, siteSource, siteHint,
+});
+
+/** Linked sites are authoritative; only when there are none is the description consulted (display only, never saved). */
+export function resolveSiteFields(linked: SiteRef[], infer: (() => InferenceResult) | null) {
+  if (linked.length) return siteFields(linked, "linked", null);
+  if (!infer) return siteFields([], "none", null);
+  const r = infer();
+  return siteFields(r.sites, r.siteSource, r.siteHint);
+}
+
+/** Every site with what the matcher needs. Archived sites included. Read-only; no contact fields. */
+export async function loadSiteMatcher(): Promise<SiteMatcher> {
+  const sites = await prisma.site.findMany({
+    select: { id: true, companyName: true, address: true, customerLocation: { select: { name: true } }, order: { select: { customerId: true } } },
+  });
+  return new SiteMatcher((sites ?? []).map((s: any) => ({
+    id: s.id, companyName: s.companyName ?? null, address: s.address ?? null,
+    locationName: s.customerLocation?.name ?? null, customerId: s.order?.customerId ?? null,
+  })));
+}
+
+export interface DescribedInvoice { notes?: string | null; lineItems?: { description: string; sortOrder?: number }[] | null }
+/** Line descriptions in order, then notes. */
+export const invoiceTextParts = (i: DescribedInvoice | null | undefined): string[] => [
+  ...[...(i?.lineItems ?? [])].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0)).map((l) => l.description),
+  i?.notes ?? "",
+];
+export const joinText = (parts: readonly (string | null | undefined)[]) => parts.filter(Boolean).join("\n");
+
+export interface FinanceRowOptions { /** Look for a site in the description when none is linked (list endpoints only). */ inferSites?: boolean }
 
 export interface FinanceRow {
   id: string;
@@ -53,6 +86,10 @@ export interface FinanceRow {
   /** First of `sites` (kept for compatibility). */
   siteId: string | null;
   siteName: string | null;
+  /** "linked" (from the order/allocation), "description" (inferred at display time), "none". */
+  siteSource: SiteSource;
+  /** Short description snippet, only when siteSource is "none" and there is text. */
+  siteHint: string | null;
   orderNumber: string | null;
   /** Invoices a receipt was allocated to. */
   invoices?: { id: string; invoiceNumber: string }[];
@@ -60,7 +97,7 @@ export interface FinanceRow {
 
 /** Open (issued / part-paid) tax invoices with their balance, net of issued credit notes.
  *  Balances of zero or below are kept: the card totals have always included them. */
-export async function openInvoiceRows(now: Date, customerId?: string): Promise<FinanceRow[]> {
+export async function openInvoiceRows(now: Date, customerId?: string, opts: FinanceRowOptions = {}): Promise<FinanceRow[]> {
   const invoices = await prisma.invoice.findMany({
     where: {
       docType: INVOICE_DOC_TYPE.TAX_INVOICE,
@@ -68,7 +105,8 @@ export async function openInvoiceRows(now: Date, customerId?: string): Promise<F
       ...(customerId ? { customerId } : {}),
     },
     select: {
-      id: true, invoiceNumber: true, status: true, total: true, issueDate: true, dueDate: true,
+      id: true, invoiceNumber: true, status: true, total: true, issueDate: true, dueDate: true, customerId: true, notes: true,
+      lineItems: { select: { description: true, sortOrder: true } },
       customer: { select: { name: true } },
       order: { select: { orderNumber: true, site: siteRef } },
       paymentAllocations: { select: { amount: true, payment: { select: { amount: true, tdsAmount: true } } } },
@@ -76,6 +114,7 @@ export async function openInvoiceRows(now: Date, customerId?: string): Promise<F
     },
     orderBy: { issueDate: "asc" },
   });
+  const matcher = opts.inferSites && invoices.some((i) => !i.order?.site) ? await loadSiteMatcher() : null;
   return invoices.map((inv) => {
     const paid = settledFromAllocations(inv.paymentAllocations);
     const cnTotal = inv.creditNotes.reduce((s, cn) => s.plus(D(cn.total)), ZERO);
@@ -91,24 +130,30 @@ export async function openInvoiceRows(now: Date, customerId?: string): Promise<F
       dueDate: inv.dueDate,
       status: inv.status,
       overdue: isPastDue(inv.dueDate, now),
-      ...siteFields(collectSites([inv.order?.site])),
+      ...resolveSiteFields(collectSites([inv.order?.site]), matcher && (() => {
+        const parts = invoiceTextParts(inv);
+        return matcher.infer([joinText(parts)], { customerId: inv.customerId, customerName: inv.customer?.name }, parts);
+      })),
       orderNumber: inv.order?.orderNumber ?? null,
     };
   });
 }
 
 /** Payable vendor invoices (services/payables.ts rule) with their outstanding amount. */
-export async function openBillRows(now: Date): Promise<FinanceRow[]> {
+export async function openBillRows(now: Date, opts: FinanceRowOptions = {}): Promise<FinanceRow[]> {
   const bills = await prisma.bill.findMany({
     where: { status: { in: PAYABLE_BILL_STATUSES } },
     select: {
-      id: true, billNumber: true, status: true, total: true, billDate: true, dueDate: true,
+      id: true, billNumber: true, status: true, total: true, billDate: true, dueDate: true, notes: true,
+      lineItems: { select: { description: true, sortOrder: true } },
       supplier: { select: { name: true } },
       payments: { select: { amount: true, tdsAmount: true } },
       allocations: { select: { site: siteRef, order: { select: { orderNumber: true, site: siteRef } } } },
     },
     orderBy: { billDate: "asc" },
   });
+  const hasSite = (b: (typeof bills)[number]) => (b.allocations ?? []).some((a) => a.site ?? a.order?.site);
+  const matcher = opts.inferSites && bills.some((b) => !hasSite(b)) ? await loadSiteMatcher() : null;
   return bills.map((b) => {
     // An allocation names a site directly, or via its order's site.
     const sites = collectSites((b.allocations ?? []).map((a) => a.site ?? a.order?.site));
@@ -123,7 +168,11 @@ export async function openBillRows(now: Date): Promise<FinanceRow[]> {
       dueDate: b.dueDate,
       status: b.status,
       overdue: isPastDue(b.dueDate, now),
-      ...siteFields(sites),
+      // Bills have no customer scope: only a globally unique, long site name may be inferred.
+      ...resolveSiteFields(sites, matcher && (() => {
+        const parts = invoiceTextParts(b);
+        return matcher.infer([joinText(parts)], null, parts);
+      })),
       orderNumber: b.allocations?.find((a) => a.order)?.order?.orderNumber ?? null,
     };
   });
@@ -132,18 +181,19 @@ export async function openBillRows(now: Date): Promise<FinanceRow[]> {
 const range = (from: Date, before?: Date) => ({ gte: from, ...(before ? { lt: before } : {}) });
 
 /** Customer receipts dated in [from, before). `amount` is cash only (TDS is not money received). */
-export async function receiptRows(from: Date, before?: Date): Promise<FinanceRow[]> {
+export async function receiptRows(from: Date, before?: Date, opts: FinanceRowOptions = {}): Promise<FinanceRow[]> {
   const payments = await prisma.paymentReceived.findMany({
     where: { receivedDate: range(from, before) },
     select: {
-      id: true, amount: true, tdsAmount: true, method: true, reference: true, receivedDate: true,
+      id: true, amount: true, tdsAmount: true, method: true, reference: true, receivedDate: true, customerId: true, notes: true,
       customer: { select: { name: true } },
-      allocations: { select: { invoice: { select: { id: true, invoiceNumber: true, order: { select: { orderNumber: true, site: siteRef } } } } } },
+      allocations: { select: { invoice: { select: { id: true, invoiceNumber: true, notes: true, lineItems: { select: { description: true, sortOrder: true } }, order: { select: { orderNumber: true, site: siteRef } } } } } },
       // Legacy single-invoice link, used when a receipt has no allocation rows.
-      invoice: { select: { order: { select: { orderNumber: true, site: siteRef } } } },
+      invoice: { select: { notes: true, lineItems: { select: { description: true, sortOrder: true } }, order: { select: { orderNumber: true, site: siteRef } } } },
     },
     orderBy: { receivedDate: "desc" },
   });
+  const matcher = opts.inferSites ? await loadSiteMatcher() : null;
   return payments.map((p) => {
     const invoices = (p.allocations ?? []).map((a) => a.invoice).filter(Boolean);
     const order = invoices.find((i) => i.order)?.order ?? p.invoice?.order ?? null;
@@ -157,7 +207,12 @@ export async function receiptRows(from: Date, before?: Date): Promise<FinanceRow
       date: p.receivedDate,
       method: p.method,
       reference: p.reference,
-      ...siteFields(sites),
+      // A receipt follows its invoices: each allocated invoice (and the legacy link) is read in the receipt's customer scope.
+      ...resolveSiteFields(sites, matcher && (() => {
+        const docs: DescribedInvoice[] = [...invoices, ...(p.invoice ? [p.invoice] : [])];
+        const parts = [...docs.flatMap(invoiceTextParts), p.notes ?? ""];
+        return matcher.infer([...docs.map((d) => joinText(invoiceTextParts(d))), p.notes ?? ""], { customerId: p.customerId, customerName: p.customer?.name }, parts);
+      })),
       orderNumber: order?.orderNumber ?? null,
       invoices: invoices.map((i) => ({ id: i.id, invoiceNumber: i.invoiceNumber })),
     };
@@ -165,7 +220,7 @@ export async function receiptRows(from: Date, before?: Date): Promise<FinanceRow
 }
 
 /** Expenses dated in [from, before). */
-export async function expenseRows(from: Date, before?: Date): Promise<FinanceRow[]> {
+export async function expenseRows(from: Date, before?: Date, opts: FinanceRowOptions = {}): Promise<FinanceRow[]> {
   const expenses = await prisma.expense.findMany({
     where: { expenseDate: range(from, before) },
     select: {
@@ -175,6 +230,7 @@ export async function expenseRows(from: Date, before?: Date): Promise<FinanceRow
     },
     orderBy: { expenseDate: "desc" },
   });
+  const matcher = opts.inferSites && expenses.some((e) => !e.site) ? await loadSiteMatcher() : null;
   return expenses.map((e) => ({
     id: e.id,
     kind: "expense",
@@ -183,7 +239,7 @@ export async function expenseRows(from: Date, before?: Date): Promise<FinanceRow
     amount: D(e.amount),
     date: e.expenseDate,
     method: e.method,
-    ...siteFields(collectSites([e.site])),
+    ...resolveSiteFields(collectSites([e.site]), matcher && (() => matcher.infer([e.description], null, [e.description]))),
     orderNumber: e.site?.order?.orderNumber ?? null,
   }));
 }
