@@ -9,6 +9,7 @@ import { PERMISSION_KEY as P } from "@recd/shared";
 import { prisma } from "../src/lib/prisma";
 import { dashboardRouter } from "../src/routes/dashboard";
 import { financeDashboardRouter } from "../src/routes/financeDashboard";
+import { SiteMatcher, makeSnippet, type SiteCandidate } from "../src/services/siteFromDescription";
 
 // Card -> record list endpoints against a fake Prisma (no DB). The fake honours the date range,
 // status, phase and assignee filters the routes send, so "list adds up to the card" is a real check.
@@ -67,14 +68,14 @@ function matches(row: any, where: any): boolean {
 
 interface Who { perms: string[]; vendorId?: string; customerId?: string }
 
-async function call(t: TestContext, who: Who, path: string) {
+async function call(t: TestContext, who: Who, path: string, over: Record<string, any[]> = {}) {
   const replace = (key: string, value: unknown) => {
     const original = Object.getOwnPropertyDescriptor(prisma, key);
     Object.defineProperty(prisma, key, { configurable: true, value });
     t.after(() => { if (original) Object.defineProperty(prisma, key, original); else Reflect.deleteProperty(prisma, key); });
   };
   replace("user", { findUnique: async () => ({ id: "u1", isActive: true, customerId: who.customerId ?? null, vendorId: who.vendorId ?? null, vendor: who.vendorId ? { status: "approved" } : null, role: { key: "owner_admin", permissions: who.perms.map((key) => ({ permission: { key } })) } }) });
-  for (const [model, rows] of Object.entries(FIXTURE)) {
+  for (const [model, rows] of Object.entries({ ...FIXTURE, ...over })) {
     replace(model, {
       findMany: async (a: any = {}) => (rows as any[]).filter((r) => matches(r, a.where)),
       groupBy: async (a: any = {}) => {
@@ -229,4 +230,178 @@ test("site names do not loosen access to the ageing report or drill-down", async
     assert.equal((await call(t, who, "/finance/drilldown?view=expenses")).status, 403, JSON.stringify(who));
   }
   assert.equal((await call(t, OWNER, "/finance/reports/receivables")).status, 403);
+});
+
+// ---- Display-time site fallback from descriptions (synthetic names only; nothing is ever written) ----
+
+const cand = (id: string, companyName: string | null, address: string | null, customerId: string | null, locationName: string | null = null): SiteCandidate => ({ id, companyName, address, locationName, customerId });
+
+test("matcher: unique long name, whole word only, shared short code never matches by itself", () => {
+  const m = new SiteMatcher([
+    cand("s1", "Northwind Foods", "Plot 4, Industrial Area, Sampleton", "c1"),
+    cand("s2", "XYZ", "Hill Road, Rivertown", "c1"),
+    cand("s3", "XYZ", "Lake Road, Mapleford", "c1"),
+    cand("s4", "Orion Textiles", "Pinecrest", "c2"),
+    cand("s5", "Delta", "Quarry Lane, Stonebridge", "c2"),
+  ]);
+  const c1 = (text: string) => m.infer([text], { customerId: "c1", customerName: "Acme Corp" }, [text]);
+  const ids = (r: { sites: { id: string }[] }) => r.sites.map((s) => s.id);
+  assert.deepEqual(ids(c1("Supply for NORTHWIND   foods, 250 kVA")), ["s1"], "case and whitespace are normalised");
+  assert.deepEqual(ids(c1("Northwindsor Bakery")), [], "whole word only");
+  assert.deepEqual(ids(c1("XYZ Rivertown 500 kVA")), ["s2"], "place token resolves the shared code");
+  assert.deepEqual(ids(c1("XYZ Mapleford 500 kVA")), ["s3"]);
+  assert.deepEqual(ids(c1("XYZ 500 kVA")), [], "short shared code alone must not match");
+  assert.deepEqual(ids(c1("Industrial Area, Plot 4 near the road")), [], "stopwords and numbers are not tokens");
+  assert.deepEqual(ids(c1("Rivertown and Mapleford sets")), ["s2", "s3"], "two unique matches = several sites, not a pick");
+  assert.deepEqual(ids(c1("Orion Textiles Pinecrest")), [], "no cross-customer match");
+  assert.deepEqual(ids(m.infer(["Delta Stonebridge"], { customerId: "c2", customerName: "Zeta" }, [])), ["s5"], "a 5-letter unique name is fine for an invoice");
+});
+
+test("matcher: shared names, longer name wins, customer's own name is not a place", () => {
+  const m = new SiteMatcher([
+    cand("d1", "Duplicate Works", "Westfield", "c1"), cand("d2", "Duplicate Works", "Eastfield", "c1"),
+    cand("p1", "Acme Plant", "Greenhill", "c1"), cand("p2", "Acme Plant 2", "Redhill", "c1"),
+    cand("o1", "Mercury Foods", "Springfield Depot", "c1"),
+  ]);
+  const ids = (text: string, name = "Acme Corp") => m.infer([text], { customerId: "c1", customerName: name }, []).sites.map((s) => s.id);
+  assert.deepEqual(ids("Duplicate Works service"), [], "a name shared by two sites of one customer never matches");
+  assert.deepEqual(ids("Duplicate Works Westfield"), ["d1"], "...but its place token does");
+  assert.deepEqual(ids("Acme Plant 2 erection"), ["p2"], "longer matched name preferred over the one inside it");
+  assert.deepEqual(ids("Acme Plant erection"), ["p1"]);
+  assert.deepEqual(ids("Springfield works", "Springfield Holdings"), [], "token equal to the invoice customer's own name is ignored");
+  assert.deepEqual(ids("Springfield works"), ["o1"]);
+});
+
+test("matcher: bills and expenses need a globally unique name of 6+ characters", () => {
+  const m = new SiteMatcher([cand("g1", "Kestrel Engineering", "Hilltop", "c1"), cand("g2", "Delta", "Valley", "c2"), cand("g3", "Banyan", "Riverside", null), cand("g4", "Banyan", "Lakeside", "c2")]);
+  const g = (text: string) => m.infer([text], null, [text]);
+  assert.deepEqual(g("Annual service, Kestrel Engineering").sites.map((s) => s.id), ["g1"]);
+  assert.deepEqual(g("Delta compressor spares").sites, [], "short name never matches globally");
+  assert.deepEqual(g("Hilltop visit").sites, [], "no address tokens for bills");
+  assert.deepEqual(g("Banyan visit").sites, [], "a name shared by two sites is not unique");
+  assert.deepEqual([g("Delta compressor spares").siteSource, g("Delta compressor spares").siteHint], ["none", "Delta compressor spares"]);
+});
+
+test("snippet: first useful line, trimmed, ellipsised; null when no text", () => {
+  assert.equal(makeSnippet(["", "  ", "Line one\nline two"]), "Line one");
+  assert.equal(makeSnippet([null, "  \n Notes   here "]), "Notes here");
+  const long = makeSnippet(["x".repeat(200)])!;
+  assert.ok(long.length <= 80 && long.endsWith("…"));
+  assert.equal(makeSnippet([null, undefined, ""]), null);
+});
+
+const dSite = (id: string, companyName: string, address: string, customerId: string | null) => ({ id, companyName, address, customerLocation: null, order: customerId ? { customerId } : null });
+const DESC_SITES = [
+  dSite("sA", "Northwind Foods", "Plot 4, Industrial Area, Sampleton", "c1"),
+  dSite("sB", "XYZ", "Hill Road, Rivertown", "c1"),
+  dSite("sC", "XYZ", "Lake Road, Mapleford", "c1"),
+  dSite("sK", "Kestrel Engineering", "Hilltop", "c2"),
+  dSite("sD", "Delta", "Valley", "c2"),
+];
+const line = (description: string, sortOrder = 0) => ({ description, sortOrder });
+const dinv = (id: string, customerId: string, lineItems: any[], extra: any = {}) => ({
+  id, invoiceNumber: id.toUpperCase(), docType: "tax_invoice", status: "issued", total: D(100), issueDate: daysAgo(30), dueDate: null,
+  customerId, customer: { name: customerId === "c1" ? "Acme Corp" : "Zeta Ltd" }, order: null, notes: null, lineItems, paymentAllocations: [], creditNotes: [], ...extra,
+});
+const DESC_INVOICES = [
+  dinv("i1", "c1", [line("Packing line for Northwind Foods 250 kVA")]),
+  dinv("i2", "c1", [line("XYZ Rivertown 500 kVA")]),
+  dinv("i3", "c1", [line("XYZ 250 kVA service")]),
+  dinv("i4", "c2", [line("Northwind Foods supply")]),
+  dinv("i5", "c1", [line("Rivertown and Mapleford DG sets")]),
+  dinv("i6", "c1", [line("Rivertown erection")], { order: { orderNumber: "ORD-9", site: { id: "sA", companyName: "Northwind Foods" } } }),
+  dinv("i7", "c1", [], { notes: "Against proforma PI/1" }),
+  dinv("i8", "c1", []),
+];
+const DESC_FIXTURE = {
+  site: DESC_SITES, invoice: DESC_INVOICES,
+  bill: [
+    { id: "b1", billNumber: "B-1", status: "approved", total: D(10), billDate: daysAgo(5), dueDate: null, notes: null, lineItems: [line("Annual service Kestrel Engineering")], supplier: { name: "Steel Co" }, payments: [], allocations: [] },
+    { id: "b2", billNumber: "B-2", status: "approved", total: D(10), billDate: daysAgo(5), dueDate: null, notes: null, lineItems: [line("Delta compressor spares")], supplier: { name: "Steel Co" }, payments: [], allocations: [] },
+    { id: "b3", billNumber: "B-3", status: "approved", total: D(10), billDate: daysAgo(5), dueDate: null, notes: "Kestrel Engineering", lineItems: [line("Spares")], supplier: { name: "Steel Co" }, payments: [], allocations: [{ site: { id: "sD", companyName: "Delta" }, order: null }] },
+  ],
+  expense: [
+    { id: "e1", description: "Crane hire at Kestrel Engineering", amount: D(5), expenseDate: thisMonth, method: "cash", category: { label: "Hire" }, site: null },
+    { id: "e2", description: "Delta fuel", amount: D(5), expenseDate: thisMonth, method: "cash", category: { label: "Fuel" }, site: null },
+    { id: "e3", description: "Kestrel Engineering tea", amount: D(5), expenseDate: thisMonth, method: "cash", category: { label: "Misc" }, site: { id: "sD", companyName: "Delta", order: { orderNumber: "O" } } },
+    { id: "e4", description: "", amount: D(5), expenseDate: thisMonth, method: "cash", category: { label: "Misc" }, site: null },
+  ],
+  paymentReceived: [
+    { id: "r1", amount: D(50), tdsAmount: D(0), method: "upi", reference: "UTR9", receivedDate: thisMonth, customerId: "c1", customer: { name: "Acme Corp" }, notes: null, invoice: null,
+      allocations: [{ invoice: { id: "i1", invoiceNumber: "I1", notes: null, lineItems: [line("Packing line for Northwind Foods 250 kVA")], order: null } }] },
+    { id: "r2", amount: D(50), tdsAmount: D(0), method: "upi", reference: "UTR10", receivedDate: thisMonth, customerId: "c2", customer: { name: "Zeta Ltd" }, notes: null, invoice: { notes: null, lineItems: [line("Northwind Foods supply")], order: null }, allocations: [] },
+  ],
+};
+const field = (rows: any[], id: string) => { const r = rows.find((x) => x.id === id); assert.ok(r, id); return [r.siteSource, r.sites.map((s: any) => s.id), r.siteHint, r.siteId, r.siteName]; };
+
+test("receivables: inferred from lines, only 'description' when inferred, linked untouched, snippet instead of nothing", async (t) => {
+  const rows = (await call(t, FIN, "/finance/drilldown?view=receivables", DESC_FIXTURE)).body.rows as any[];
+  assert.deepEqual(field(rows, "i1"), ["description", ["sA"], null, "sA", "Northwind Foods"], "unique long name from a line");
+  assert.deepEqual(field(rows, "i2"), ["description", ["sB"], null, "sB", "XYZ"], "place token when several sites share a short code");
+  assert.deepEqual(field(rows, "i3"), ["none", [], "XYZ 250 kVA service", null, null], "shared short code alone does not match");
+  assert.deepEqual(field(rows, "i4"), ["none", [], "Northwind Foods supply", null, null], "no cross-customer match");
+  assert.deepEqual(field(rows, "i5"), ["description", ["sB", "sC"], null, "sB", "XYZ"], "several safe matches stay several");
+  assert.deepEqual(field(rows, "i6"), ["linked", ["sA"], null, "sA", "Northwind Foods"], "a linked site is authoritative and not marked");
+  assert.deepEqual(field(rows, "i7"), ["none", [], "Against proforma PI/1", null, null], "notes when there are no lines");
+  assert.deepEqual(field(rows, "i8"), ["none", [], null, null, null], "no text at all: no hint");
+});
+
+test("inference never changes money, and the 'overdue' view uses it too", async (t) => {
+  const plain = (await call(t, FIN, "/finance/drilldown?view=receivables")).body;
+  const withDesc = (await call(t, FIN, "/finance/drilldown?view=receivables", DESC_FIXTURE)).body;
+  assert.equal(num(withDesc.total), 800, "8 open invoices of 100");
+  assert.equal(num(plain.total), 1450, "existing fixture untouched");
+  const overdue = (await call(t, FIN, "/finance/drilldown?view=overdue", { ...DESC_FIXTURE, invoice: [dinv("o1", "c1", [line("Northwind Foods")], { dueDate: daysAgo(10) })] })).body.rows;
+  assert.deepEqual(field(overdue, "o1").slice(0, 2), ["description", ["sA"]]);
+});
+
+test("bills and expenses: only a globally unique name of 6+ characters; a short name shows the snippet", async (t) => {
+  const bills = (await call(t, FIN, "/finance/drilldown?view=payables", DESC_FIXTURE)).body.rows as any[];
+  assert.deepEqual(field(bills, "b1"), ["description", ["sK"], null, "sK", "Kestrel Engineering"]);
+  assert.deepEqual(field(bills, "b2"), ["none", [], "Delta compressor spares", null, null], "short global name is not matched");
+  assert.deepEqual(field(bills, "b3"), ["linked", ["sD"], null, "sD", "Delta"], "an allocation link wins over text");
+  const exp = (await call(t, FIN, "/finance/drilldown?view=expenses", DESC_FIXTURE)).body.rows as any[];
+  assert.deepEqual(field(exp, "e1"), ["description", ["sK"], null, "sK", "Kestrel Engineering"]);
+  assert.deepEqual(field(exp, "e2"), ["none", [], "Delta fuel", null, null]);
+  assert.deepEqual(field(exp, "e3"), ["linked", ["sD"], null, "sD", "Delta"]);
+  assert.deepEqual(field(exp, "e4"), ["none", [], null, null, null]);
+});
+
+test("receipts follow their invoices' text in the receipt's customer scope", async (t) => {
+  const rows = (await call(t, FIN, "/finance/drilldown?view=received", DESC_FIXTURE)).body.rows as any[];
+  assert.deepEqual(field(rows, "r1"), ["description", ["sA"], null, "sA", "Northwind Foods"]);
+  assert.deepEqual(field(rows, "r2"), ["none", [], "Northwind Foods supply", null, null], "legacy invoice link, other customer: no match");
+});
+
+test("ageing rows use the same inference on the open invoices behind the balance", async (t) => {
+  const ageing = (await call(t, FIN, "/finance/reports/receivables", DESC_FIXTURE)).body as any[];
+  const c1 = ageing.find((r) => r.customerId === "c1");
+  // c1 has one linked invoice (i6), so its row stays linked and shows only that site.
+  assert.deepEqual([c1.siteSource, c1.sites.map((s: any) => s.id), c1.siteHint], ["linked", ["sA"], null]);
+  const c2 = ageing.find((r) => r.customerId === "c2");
+  assert.deepEqual([c2.siteSource, c2.sites, c2.siteHint], ["none", [], "Northwind Foods supply"]);
+  const open = (await call(t, FIN, "/finance/reports/receivables", { ...DESC_FIXTURE, invoice: DESC_INVOICES.filter((i) => ["i1", "i2", "i3"].includes(i.id)) })).body as any[];
+  assert.deepEqual([open[0].siteSource, open[0].sites.map((s: any) => s.id)], ["description", ["sA", "sB"]], "united across invoices");
+  for (const r of ageing) assert.deepEqual(Object.keys(r).filter((k) => /phone|email|mobile|contact/i.test(k)), []);
+});
+
+test("site inference does not loosen access: customers, vendors and non-finance roles still get 403", async (t) => {
+  for (const view of ["receivables", "payables", "received", "expenses"]) {
+    for (const who of [OWNER, { ...FIN, vendorId: "v1" }, { ...FIN, customerId: "c1" }]) {
+      assert.equal((await call(t, who, `/finance/drilldown?view=${view}`, DESC_FIXTURE)).status, 403, `${view} ${JSON.stringify(who)}`);
+    }
+  }
+});
+
+test("the ageing report refuses vendor and customer accounts even with the finance permission", async (t) => {
+  for (const over of [{}, DESC_FIXTURE]) {
+    for (const who of [{ ...FIN, vendorId: "v1" }, { ...FIN, customerId: "c1" }]) {
+      assert.equal((await call(t, who, "/finance/reports/receivables", over)).status, 403, JSON.stringify(who));
+    }
+  }
+});
+
+test("matcher: a distinctive company-name word alone matches under the token rule (deliberate, see report)", () => {
+  const m = new SiteMatcher([cand("s1", "Northwind Foods", "Sampleton", "c1")]);
+  assert.deepEqual(m.infer(["Foods supply"], { customerId: "c1", customerName: "Acme Corp" }, []).sites.map((s) => s.id), ["s1"]);
 });

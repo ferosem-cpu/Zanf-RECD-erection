@@ -7,7 +7,7 @@ import { asString, asOptionalString } from "../lib/params";
 import { settledFromAllocations } from "../services/settlement";
 import { ageingBucket } from "../services/ageing";
 import { denyExternalAccounts } from "../middleware/denyExternalAccounts";
-import { collectSites, type SiteRef, openInvoiceRows, openBillRows, receiptRows, expenseRows, sumAmounts, monthStart, monthKey, type FinanceRow } from "../services/financeFigures";
+import { collectSites, loadSiteMatcher, resolveSiteFields, invoiceTextParts, joinText, type SiteRef, openInvoiceRows, openBillRows, receiptRows, expenseRows, sumAmounts, monthStart, monthKey, type FinanceRow } from "../services/financeFigures";
 import { PAYABLE_BILL_STATUSES, billOutstanding } from "../services/payables";
 
 export const financeDashboardRouter = Router();
@@ -59,12 +59,12 @@ financeDashboardRouter.get("/drilldown", requirePermission(PERMISSION_KEY.VIEW_F
     const from = month ? monthStart(Number(month.slice(0, 4)), Number(month.slice(5)) - 1) : monthStart(now.getFullYear(), now.getMonth());
     const before = month ? monthStart(from.getFullYear(), from.getMonth() + 1) : undefined;
     period = monthKey(from);
-    rows = view === "received" ? await receiptRows(from, before) : await expenseRows(from, before);
+    rows = view === "received" ? await receiptRows(from, before, { inferSites: true }) : await expenseRows(from, before, { inferSites: true });
     rows = rows.filter((r) => !r.amount.isZero()); // TDS-only receipts carry no cash
   } else if (view === "payables") {
-    rows = (await openBillRows(now)).filter((r) => !r.amount.isZero());
+    rows = (await openBillRows(now, { inferSites: true })).filter((r) => !r.amount.isZero());
   } else {
-    const invoices = await openInvoiceRows(now, view === "receivables" ? customerId : undefined);
+    const invoices = await openInvoiceRows(now, view === "receivables" ? customerId : undefined, { inferSites: true });
     if (view === "overdue") rows = invoices.filter((r) => r.overdue);
     // One customer's list is opened from an ageing-report row, which skips balances of zero or below.
     else rows = invoices.filter((r) => (customerId ? r.amount.gt(0) : !r.amount.isZero()));
@@ -73,7 +73,7 @@ financeDashboardRouter.get("/drilldown", requirePermission(PERMISSION_KEY.VIEW_F
   res.json({ view, month: period, count: rows.length, total: sumAmounts(rows), rows });
 });
 
-financeDashboardRouter.get("/reports/receivables", requirePermission(PERMISSION_KEY.VIEW_FINANCE_DASHBOARD), async (_req, res) => {
+financeDashboardRouter.get("/reports/receivables", requirePermission(PERMISSION_KEY.VIEW_FINANCE_DASHBOARD), denyExternalAccounts, async (_req, res) => {
   const now = new Date();
   const invoices = await prisma.invoice.findMany({
     where: { docType: INVOICE_DOC_TYPE.TAX_INVOICE, status: { in: [INVOICE_STATUS.ISSUED, INVOICE_STATUS.PARTIALLY_PAID] } },
@@ -82,8 +82,12 @@ financeDashboardRouter.get("/reports/receivables", requirePermission(PERMISSION_
       creditNotes: { where: { status: CREDIT_NOTE_STATUS.ISSUED }, select: { total: true } },
       customer: { select: { id: true, name: true } },
       order: { select: { site: { select: { id: true, companyName: true } } } },
+      lineItems: { select: { description: true, sortOrder: true } },
     },
   });
+  // Open invoices behind each customer's balance that have no linked site: read in the customer's scope at the end.
+  const unlinked = new Map<string, typeof invoices>();
+  const matcher = invoices.some((i) => !i.order?.site) ? await loadSiteMatcher() : null;
 
   const byCustomer = new Map<string, any>();
   for (const inv of invoices) {
@@ -103,6 +107,19 @@ financeDashboardRouter.get("/reports/receivables", requirePermission(PERMISSION_
     row[bucket] = row[bucket].plus(balance);
     // Sites of the invoices that make up this balance (the same ones the customer's drill-down lists).
     row.sites = collectSites([...row.sites.map((s: SiteRef) => ({ id: s.id, companyName: s.name })), inv.order?.site]);
+    if (!inv.order?.site) unlinked.set(inv.customerId, [...(unlinked.get(inv.customerId) ?? []), inv]);
+  }
+
+  // Linked sites stay authoritative. A customer row with none falls back to the description of its open
+  // invoices (display only): the matched sites, else the first invoice's snippet.
+  for (const row of byCustomer.values()) {
+    const list = unlinked.get(row.customerId) ?? [];
+    Object.assign(row, resolveSiteFields(row.sites, matcher && (() => {
+      const hits = list.map((inv) => matcher.infer([joinText(invoiceTextParts(inv))], { customerId: inv.customerId, customerName: inv.customer?.name }, invoiceTextParts(inv)));
+      const sites = collectSites(hits.flatMap((h) => h.sites).map((s) => ({ id: s.id, companyName: s.name })));
+      return { sites, siteSource: sites.length ? "description" : "none", siteHint: sites.length ? null : hits.find((h) => h.siteHint)?.siteHint ?? null };
+    })));
+    delete row.siteId; delete row.siteName; // aging rows only ever had `sites`; keep that shape plus the new fields
   }
 
   res.json(Array.from(byCustomer.values()));
