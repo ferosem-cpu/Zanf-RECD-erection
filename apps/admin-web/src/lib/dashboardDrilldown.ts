@@ -87,6 +87,18 @@ export function monthLabel(month: string): string {
   return new Date(Number(month.slice(0, 4)), Number(month.slice(5)) - 1, 1).toLocaleDateString("en-IN", { month: "short", year: "numeric" });
 }
 
+export interface SiteRef { id: string; name: string | null }
+export const MAX_LISTED_SITES = 3;
+export const NO_SITE_LABEL = "No site";
+
+/** How a record's sites read: none -> "No site", a few -> their names, many -> "Multiple sites (N)". */
+export function siteSummary(sites: readonly SiteRef[] | null | undefined): { kind: "none" | "list" | "many"; text: string } {
+  const n = sites?.length ?? 0;
+  if (n === 0) return { kind: "none", text: NO_SITE_LABEL };
+  if (n > MAX_LISTED_SITES) return { kind: "many", text: `Multiple sites (${n})` };
+  return { kind: "list", text: sites!.map((s) => s.name || "Unnamed site").join(", ") };
+}
+
 /** The href if the user can open that page, else null (render plain text). */
 export function allowedHref(permissions: readonly string[], href: string): string | null {
   return canAccessPath(permissions, href.split("?")[0]) ? href : null;

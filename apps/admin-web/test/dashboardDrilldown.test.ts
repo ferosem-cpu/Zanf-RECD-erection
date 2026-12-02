@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import * as lib from "../src/lib/dashboardDrilldown";
 import { canAccessPath } from "../src/lib/routeAccess";
 import { ComplaintStatusRows, FinanceKpis, MonthRows, PhaseBars, PhaseCards } from "../src/components/drilldown/DashboardTiles";
-import { ComplaintList, FinanceList, SiteList, type FinanceItem } from "../src/components/drilldown/RecordList";
+import { AgingTable, ComplaintList, FinanceList, SiteList, type FinanceItem } from "../src/components/drilldown/RecordList";
 
 const OWNER = ["view_dashboard", "view_finance_dashboard", "view_site_status", "view_complaints_overview", "manage_invoices", "record_payments", "manage_expenses", "approve_vendor_invoice"];
 // Finance dashboard access only: no right to open any individual money record.
@@ -116,4 +116,47 @@ test("page padding and chat button position keep content clear of the bottom nav
   assert.doesNotMatch(src("components/AuthGuard.tsx"), /pb-24/);
   assert.match(src("components/AgentChatBubble.tsx"), /className="chat-fab fixed right-5 /);
   assert.match(src("app/layout.tsx"), /viewportFit: "cover"/);
+});
+
+const S = (id: string, name: string | null) => ({ id, name });
+const withSites = (sites: { id: string; name: string | null }[]): FinanceItem => ({ ...money("invoice", "rx"), sites, siteId: sites[0]?.id ?? null, siteName: sites[0]?.name ?? null });
+const siteHrefs = (markup: string) => hrefs(markup).filter((x) => x.startsWith("/sites/"));
+
+test("siteSummary: none, a few names, many", () => {
+  assert.deepEqual(lib.siteSummary([]), { kind: "none", text: "No site" });
+  assert.deepEqual(lib.siteSummary(undefined), { kind: "none", text: "No site" });
+  assert.equal(lib.siteSummary([S("a", "Alpha"), S("b", null)]).text, "Alpha, Unnamed site");
+  assert.deepEqual(lib.siteSummary([S("a", "A"), S("b", "B"), S("c", "C"), S("d", "D")]), { kind: "many", text: "Multiple sites (4)" });
+});
+
+test("finance rows show their site name, linked only when the user may open the site", () => {
+  const rows = [withSites([S("s1", "Alpha Plant")]), withSites([S("s1", "Alpha Plant"), S("s2", "Beta Works")]), withSites([])];
+  const owner = html(h(FinanceList, { rows, perms: OWNER, empty: "none" }));
+  assert.deepEqual(siteHrefs(owner), ["/sites/s1", "/sites/s1", "/sites/s2"]);
+  assert.ok(owner.includes("Alpha Plant") && owner.includes("Beta Works") && owner.includes("No site"));
+  const viewer = html(h(FinanceList, { rows, perms: VIEWER, empty: "none" }));
+  assert.deepEqual(siteHrefs(viewer), [], "no site link without site access");
+  assert.ok(viewer.includes("Alpha Plant") && viewer.includes("Beta Works") && viewer.includes("No site"), "names stay visible as text");
+});
+
+test("many sites collapse to 'Multiple sites' with the names on hover; the Site field is never blank", () => {
+  const many = withSites([S("a", "A1"), S("b", "B1"), S("c", "C1"), S("d", "D1")]);
+  const markup = html(h(FinanceList, { rows: [many], perms: OWNER, empty: "none" }));
+  assert.ok(markup.includes("Multiple sites (4)") && markup.includes('title="A1, B1, C1, D1"'));
+  assert.deepEqual(siteHrefs(markup), []);
+  // A payload from an older API (siteId/siteName only) still shows the site; with neither, "No site".
+  const legacy = { ...money("expense", "e"), sites: undefined };
+  assert.ok(html(h(FinanceList, { rows: [legacy], perms: OWNER, empty: "none" })).includes("Plant"));
+  assert.ok(html(h(FinanceList, { rows: [{ ...legacy, siteId: null, siteName: null }], perms: OWNER, empty: "none" })).includes("No site"));
+});
+
+test("the receivables ageing table on the dashboard shows each customer's sites", () => {
+  const row = { customerId: "c1", customerName: "Acme", outstanding: "10", current: "1", days0_30: "2", days31_60: "3", days61_90: "4", days90Plus: "0" };
+  const rows = [{ ...row, sites: [S("s1", "Alpha Plant")] }, { ...row, customerId: "c2", customerName: "Zed", sites: [] }];
+  const owner = html(h(AgingTable, { rows, perms: OWNER }));
+  assert.ok(owner.includes("<th") && owner.includes("Site") && owner.includes("Alpha Plant") && owner.includes("No site"));
+  assert.deepEqual(hrefs(owner), ["/finance/details?view=receivables&customerId=c1", "/sites/s1", "/finance/details?view=receivables&customerId=c2"]);
+  const viewer = html(h(AgingTable, { rows, perms: VIEWER }));
+  assert.ok(viewer.includes("Alpha Plant"));
+  assert.deepEqual(siteHrefs(viewer), []);
 });

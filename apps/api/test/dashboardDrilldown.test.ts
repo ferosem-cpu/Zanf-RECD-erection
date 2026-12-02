@@ -21,6 +21,8 @@ const lastMonthKey = `${lastMonth.getFullYear()}-${String(lastMonth.getMonth() +
 const daysAgo = (n: number) => new Date(now.getTime() - n * 86_400_000);
 
 const order = { orderNumber: "ORD-1", customer: { name: "Acme" }, site: { id: "site1", companyName: "Acme Plant" } };
+const order2 = { orderNumber: "ORD-2", customer: { name: "Acme" }, site: { id: "site2", companyName: "Beta Works" } };
+const order3 = { orderNumber: "ORD-3", customer: { name: "Acme" }, site: { id: "site3", companyName: "Gamma Yard" } };
 const inv = (id: string, total: number, paid: number, creditNote: number, dueDate: Date | null) => ({
   id, invoiceNumber: id.toUpperCase(), docType: "tax_invoice", status: paid ? "partially_paid" : "issued", total: D(total), issueDate: daysAgo(60), dueDate,
   customerId: "c1", customer: { name: "Acme" }, order,
@@ -29,13 +31,13 @@ const inv = (id: string, total: number, paid: number, creditNote: number, dueDat
 });
 
 const FIXTURE = {
-  invoice: [inv("inv1", 1000, 200, 100, daysAgo(20)), inv("inv2", 500, 0, 0, daysAgo(-20)), inv("inv3", 300, 0, 0, null), { ...inv("inv4", 100, 150, 0, null), customerId: "c2" }],
+  invoice: [inv("inv1", 1000, 200, 100, daysAgo(20)), inv("inv2", 500, 0, 0, daysAgo(-20)), { ...inv("inv3", 300, 0, 0, null), order: null }, { ...inv("inv4", 100, 150, 0, null), customerId: "c2" }],
   bill: [
-    { id: "b1", billNumber: "B-1", status: "approved", total: D(800), billDate: daysAgo(40), dueDate: daysAgo(10), supplier: { name: "Steel Co" }, payments: [{ amount: D(250), tdsAmount: D(50) }], allocations: [] },
+    { id: "b1", billNumber: "B-1", status: "approved", total: D(800), billDate: daysAgo(40), dueDate: daysAgo(10), supplier: { name: "Steel Co" }, payments: [{ amount: D(250), tdsAmount: D(50) }], allocations: [{ site: { id: "site1", companyName: "Acme Plant" }, order: null }, { site: null, order: { orderNumber: "ORD-2", site: { id: "site2", companyName: "Beta Works" } } }, { site: { id: "site1", companyName: "Acme Plant" }, order: null }] },
     { id: "b2", billNumber: "B-2", status: "approved", total: D(100), billDate: daysAgo(40), dueDate: null, supplier: { name: "Paid Co" }, payments: [{ amount: D(100), tdsAmount: D(0) }], allocations: [] },
   ],
   paymentReceived: [
-    { id: "p1", amount: D(400), tdsAmount: D(10), method: "upi", reference: "UTR1", receivedDate: thisMonth, customer: { name: "Acme" }, allocations: [{ invoice: { id: "inv1", invoiceNumber: "INV1", order } }] },
+    { id: "p1", amount: D(400), tdsAmount: D(10), method: "upi", reference: "UTR1", receivedDate: thisMonth, customer: { name: "Acme" }, allocations: [{ invoice: { id: "inv1", invoiceNumber: "INV1", order } }, { invoice: { id: "inv2", invoiceNumber: "INV2", order: order2 } }] },
     { id: "p2", amount: D(50), tdsAmount: D(0), method: "tds", reference: null, receivedDate: thisMonth, customer: { name: "Acme" }, allocations: [] },
     { id: "p3", amount: D(900), tdsAmount: D(0), method: "cash", reference: null, receivedDate: lastMonth, customer: { name: "Acme" }, allocations: [] },
   ],
@@ -129,7 +131,7 @@ test("rows carry the identifiers needed to link to records", async (t) => {
   assert.deepEqual([r.id, r.kind, r.title, r.party, r.siteId, r.orderNumber], ["inv1", "invoice", "INV1", "Acme", "site1", "ORD-1"]);
   const received = (await call(t, FIN, "/finance/drilldown?view=received")).body.rows;
   assert.deepEqual(received.map((x: any) => x.id), ["p1"], "TDS-only receipt carries no cash");
-  assert.deepEqual(received[0].invoices, [{ id: "inv1", invoiceNumber: "INV1" }]);
+  assert.deepEqual(received[0].invoices, [{ id: "inv1", invoiceNumber: "INV1" }, { id: "inv2", invoiceNumber: "INV2" }]);
   assert.equal((await call(t, FIN, "/finance/drilldown?view=payables")).body.rows.length, 1, "settled bill not listed");
 });
 
@@ -191,4 +193,40 @@ test("complaint counts and lists share the complaint-list scope", async (t) => {
   const narrow: Who = { perms: [P.VIEW_DASHBOARD] };
   assert.deepEqual((await call(t, narrow, "/dashboard/complaints?status=open")).body, []);
   assert.equal((await call(t, narrow, "/dashboard")).body.complaintsByStatus.open, 0);
+});
+
+const names = (r: any) => r.sites.map((s: any) => s.name);
+
+test("every finance view lists the sites each row maps to: none, one or several", async (t) => {
+  const rows = async (q: string) => (await call(t, FIN, `/finance/drilldown?${q}`)).body.rows as any[];
+  const byId = (list: any[], id: string) => list.find((r) => r.id === id);
+  const receivables = await rows("view=receivables");
+  assert.deepEqual(byId(receivables, "inv1").sites, [{ id: "site1", name: "Acme Plant" }]);
+  assert.deepEqual(byId(receivables, "inv3").sites, [], "invoice with no order has no site");
+  assert.equal(byId(receivables, "inv3").siteId, null);
+  assert.deepEqual(names(byId(await rows("view=overdue"), "inv1")), ["Acme Plant"]);
+  const [bill] = await rows("view=payables");
+  assert.deepEqual(bill.sites, [{ id: "site1", name: "Acme Plant" }, { id: "site2", name: "Beta Works" }], "several sites, deduplicated, via allocation site or order");
+  assert.equal(bill.siteId, "site1");
+  const [receipt] = await rows("view=received");
+  assert.deepEqual(names(receipt), ["Acme Plant", "Beta Works"], "receipt allocated to invoices on two sites");
+  assert.deepEqual(await rows("view=expenses").then((l) => l.map((r) => [r.id, names(r)])), [["e1", []]], "expense with no site");
+  const month = `month=${lastMonthKey}`;
+  assert.deepEqual((await rows(`view=received&${month}`)).map((r) => [r.id, names(r)]), [["p3", []]]);
+  assert.deepEqual((await rows(`view=expenses&${month}`)).map((r) => [r.id, names(r)]), [["e2", ["Acme Plant"]]]);
+  assert.deepEqual((await rows("view=receivables&customerId=c1")).map((r) => [r.id, names(r)]).sort(), [["inv1", ["Acme Plant"]], ["inv2", ["Acme Plant"]], ["inv3", []]]);
+});
+
+test("the ageing report lists each customer's sites, and carries no contact fields", async (t) => {
+  const ageing = (await call(t, FIN, "/finance/reports/receivables")).body;
+  assert.deepEqual(ageing.find((r: any) => r.customerId === "c1").sites, [{ id: "site1", name: "Acme Plant" }]);
+  assert.deepEqual(ageing.find((r: any) => r.customerId === "c2"), undefined, "overpaid customer is not in the report");
+  for (const r of ageing) assert.deepEqual(Object.keys(r).filter((k) => /phone|email|mobile|contact/i.test(k)), []);
+});
+
+test("site names do not loosen access to the ageing report or drill-down", async (t) => {
+  for (const who of [OWNER, { ...FIN, vendorId: "v1" }, { ...FIN, customerId: "c1" }]) {
+    assert.equal((await call(t, who, "/finance/drilldown?view=expenses")).status, 403, JSON.stringify(who));
+  }
+  assert.equal((await call(t, OWNER, "/finance/reports/receivables")).status, 403);
 });

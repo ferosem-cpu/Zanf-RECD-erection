@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Bar } from "react-chartjs-2";
 import {
@@ -15,17 +14,16 @@ import {
 } from "chart.js";
 import { api } from "@/lib/apiClient";
 import { useAuth } from "@/components/AuthContext";
-import { formatINR } from "@/lib/finance";
 import { FinanceKpis, MonthRows, type FinanceSummary } from "@/components/drilldown/DashboardTiles";
+import { AgingTable, type AgingRow } from "@/components/drilldown/RecordList";
 import { chartClickTarget, financeHref, monthLabel } from "@/lib/dashboardDrilldown";
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend);
 
-interface AgingRow { customerId: string; customerName: string; outstanding: string; current: string; days0_30: string; days31_60: string; days61_90: string; days90Plus: string; }
 interface Monthly { month: string; revenue: string; expenses: string; }
 
 export default function FinanceDashboardPage() {
-  const { hasPermission } = useAuth();
+  const { user, hasPermission } = useAuth();
   const canView = hasPermission("view_finance_dashboard");
   const router = useRouter();
 
@@ -99,37 +97,7 @@ export default function FinanceDashboardPage() {
         <div className="px-4 py-3 border-b">
           <h2 className="text-sm font-semibold">Receivables aging</h2>
         </div>
-        <div className="table-scroll">
-          <table className="w-full border-collapse text-sm">
-            <thead>
-              <tr className="bg-gray-50 text-left text-xs font-semibold uppercase tracking-wider text-gray-500">
-                <th className="px-4 py-3">Customer</th>
-                <th className="px-4 py-3 text-right">Current</th>
-                <th className="px-4 py-3 text-right">0–30</th>
-                <th className="px-4 py-3 text-right">31–60</th>
-                <th className="px-4 py-3 text-right">61–90</th>
-                <th className="px-4 py-3 text-right">90+</th>
-                <th className="px-4 py-3 text-right">Total</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {aging.map((r) => (
-                <tr key={r.customerId}>
-                  <td className="px-4 py-3">
-                    <Link href={financeHref("receivables", { customerId: r.customerId })} className="record-link">{r.customerName}</Link>
-                  </td>
-                  <td className="px-4 py-3 text-right">{formatINR(r.current)}</td>
-                  <td className="px-4 py-3 text-right">{formatINR(r.days0_30)}</td>
-                  <td className="px-4 py-3 text-right">{formatINR(r.days31_60)}</td>
-                  <td className="px-4 py-3 text-right">{formatINR(r.days61_90)}</td>
-                  <td className="px-4 py-3 text-right">{formatINR(r.days90Plus)}</td>
-                  <td className="px-4 py-3 text-right font-semibold">{formatINR(r.outstanding)}</td>
-                </tr>
-              ))}
-              {aging.length === 0 && <tr><td colSpan={7} className="px-4 py-8 text-center text-gray-400">No outstanding receivables.</td></tr>}
-            </tbody>
-          </table>
-        </div>
+        <AgingTable rows={aging} perms={user?.permissions ?? []} />
       </div>
     </div>
   );
