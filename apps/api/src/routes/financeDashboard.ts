@@ -73,7 +73,7 @@ financeDashboardRouter.get("/drilldown", requirePermission(PERMISSION_KEY.VIEW_F
   res.json({ view, month: period, count: rows.length, total: sumAmounts(rows), rows });
 });
 
-financeDashboardRouter.get("/reports/receivables", requirePermission(PERMISSION_KEY.VIEW_FINANCE_DASHBOARD), async (_req, res) => {
+financeDashboardRouter.get("/reports/receivables", requirePermission(PERMISSION_KEY.VIEW_FINANCE_DASHBOARD), denyExternalAccounts, async (_req, res) => {
   const now = new Date();
   const invoices = await prisma.invoice.findMany({
     where: { docType: INVOICE_DOC_TYPE.TAX_INVOICE, status: { in: [INVOICE_STATUS.ISSUED, INVOICE_STATUS.PARTIALLY_PAID] } },

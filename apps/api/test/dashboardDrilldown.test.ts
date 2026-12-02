@@ -392,3 +392,16 @@ test("site inference does not loosen access: customers, vendors and non-finance 
     }
   }
 });
+
+test("the ageing report refuses vendor and customer accounts even with the finance permission", async (t) => {
+  for (const over of [{}, DESC_FIXTURE]) {
+    for (const who of [{ ...FIN, vendorId: "v1" }, { ...FIN, customerId: "c1" }]) {
+      assert.equal((await call(t, who, "/finance/reports/receivables", over)).status, 403, JSON.stringify(who));
+    }
+  }
+});
+
+test("matcher: a distinctive company-name word alone matches under the token rule (deliberate, see report)", () => {
+  const m = new SiteMatcher([cand("s1", "Northwind Foods", "Sampleton", "c1")]);
+  assert.deepEqual(m.infer(["Foods supply"], { customerId: "c1", customerName: "Acme Corp" }, []).sites.map((s) => s.id), ["s1"]);
+});
