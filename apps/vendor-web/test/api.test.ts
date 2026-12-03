@@ -62,3 +62,19 @@ test("validation errors read as sentences", () => {
   assert.equal(errorMessage({ error: { formErrors: [], fieldErrors: { amount: ["Required"] } } }, 400), "amount: Required");
   assert.equal(errorMessage(null, 502), "Something went wrong (502)");
 });
+
+test("a WhatsApp code is requested and verified on its own routes, and only vendor accounts stay signed in", async () => {
+  const t = setup({ "/auth/wa-otp/request": [200, { ok: true }], "/auth/wa-otp/verify": [200, { token: "T4" }], "/vendor/me": [200, {}] });
+  await t.client.requestWhatsappCode({ phone: "0000000001" });
+  assert.equal(t.calls[0].init.body, '{"phone":"0000000001"}');
+  await t.client.signInWithWhatsappCode({ email: "a@example.test" }, "123456");
+  assert.equal(t.calls[1].init.body, '{"email":"a@example.test","code":"123456"}');
+  assert.equal(t.store.get(TOKEN_KEY), "T4");
+
+  const bad = setup({ "/auth/wa-otp/verify": [200, { token: "T5" }], "/vendor/me": [403, { error: "Forbidden" }] });
+  await assert.rejects(bad.client.signInWithWhatsappCode({ phone: "0000000001" }, "123456"), new RegExp(VENDOR_ONLY_MESSAGE));
+  assert.equal(bad.store.size, 0);
+  const wrong = setup({ "/auth/wa-otp/verify": [401, { error: "Invalid or expired code" }] });
+  await assert.rejects(wrong.client.signInWithWhatsappCode({ phone: "0000000001" }, "000000"), /Invalid or expired/);
+  assert.equal(wrong.ended(), 0);
+});

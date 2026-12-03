@@ -7,8 +7,42 @@ same JWT login. No new repo, database role or secret; CORS unchanged.
 - E-mail + 6-digit code (`/auth/email-otp/*`); password tab (`/auth/login`) for older vendor logins.
 - Only accounts with a `vendorId` stay signed in (`GET /vendor/me`). Token in `localStorage` key `zan_vendor_token`.
 - A code dies after 5 wrong guesses (all one-time-code doors).
+- 6-digit code by WhatsApp: see below.
 - Staff invite: app.zanf.org > Vendors > (approved vendor) **Users** > Invite user. Creates an `erection_engineer`
   with no password. The contact login created at vendor approval already exists: use **Re-send invite** for it.
+
+## WhatsApp sign-in code
+The login page tab "WhatsApp code" takes the registered mobile number, or the account e-mail ("use the number on my account").
+
+| Route (public, same per-IP limiter as the other sign-in routes) | Body | Answer |
+|---|---|---|
+| `POST /auth/wa-otp/request` | exactly one of `{phone}` or `{email}` | always 200 `{ok, message}` with one fixed message; 400 bad shape; 429 limiter |
+| `POST /auth/wa-otp/verify` | `{phone\|email, code}` | `{token, user:{id,name,role,customerId,vendorId}}`; else 401 `Invalid or expired code` |
+
+- Only active `erection_engineer` logins of an approved vendor. Customers and staff never (customers: portal.zanf.org).
+- The recipient is always the number stored on the user's row; a typed number is only a lookup key.
+- By phone, nothing is sent when two active vendor users share the number, or any customer or staff login also has it.
+  Those people use the e-mail code.
+- The code is an ordinary `OtpCode` (10 minutes, one use, 5 wrong guesses), so verify accepts a code from either channel.
+  Verify does not depend on the send switch.
+- Delivery is the existing WhatsApp bridge outbox (marker group `otp`). Limits: 3 per number per 15 minutes and 60 per
+  hour in total, **shared with customer-portal codes**. A code that is not queued is cancelled.
+- Poll and claim re-check the user, vendor status, number and send policy; a failed check discards the row.
+- Code: `routes/vendorWaLogin.ts`, `services/vendorWaPolicy.ts`, `createVendorWaOtpQueue` in `services/portalWaOtp.ts`.
+- Staff set the number at app.zanf.org > Vendors > **Users** (invite, or Set / Change mobile; `POST /vendors/:id/users`
+  with `phone`, `PUT /vendors/:id/users/:userId/phone`, manage_vendors). Stored as +91XXXXXXXXXX; a number already on
+  another login is refused. The general Users page still saves numbers as typed; lookups normalise them.
+
+Send switch, read on every request (zan-app-api env, names only):
+
+| `VENDOR_WHATSAPP_ENABLED` | `VENDOR_WHATSAPP_ALLOWLIST` (comma list of numbers) | Codes are sent to |
+|---|---|---|
+| `false` | anything | nobody |
+| unset, `true` or anything else | has entries | only the listed numbers (no valid entry = nobody) |
+| `true` | unset or blank | every eligible vendor user |
+| unset or anything else | unset or blank | nobody (default) |
+
+The WhatsApp tab is always shown. While sending is off, it answers with the same message and no code arrives.
 
 ## Scope rules (all in `services/vendorScope.ts`; out of scope = 404)
 | Record | A vendor sees |
@@ -49,6 +83,7 @@ Staff: `GET/POST /vendors/:id/users`, `POST .../:userId/resend-invite` (manage_v
 ## Environment (names only)
 API, both optional: `VENDOR_EMAIL_ALLOWLIST` (comma list; `local+*@domain` allowed; filters vendor-recipient
 notification e-mails only, never the sign-in code), `VENDOR_PORTAL_URL` (default https://vendor.zanf.org).
+API, WhatsApp sign-in: `VENDOR_WHATSAPP_ENABLED`, `VENDOR_WHATSAPP_ALLOWLIST` (table above; unset = no sends).
 Existing SMTP_*, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (files), JWT_SECRET and voice variables are reused.
 vendor-web: `NEXT_PUBLIC_API_URL` only.
 
@@ -76,12 +111,14 @@ rollback. The migrations are additive and stay.
 
 ## Tests
 API: `vendorIsolation`, `vendorRfqIsolation` (actor x route matrix), `vendorProjection`, `vendorScope`, `vendorJobs`,
-`rfqLifecycle`, `vendorBills`, `vendorFiles`, `vendorInvite`, `vendorEmailAllowlist`, `otpAttempts`, `vendorAgentTools`,
+`rfqLifecycle`, `vendorBills`, `vendorFiles`, `vendorInvite`, `vendorWaPolicy`, `vendorWaLogin`, `vendorEmailAllowlist`, `otpAttempts`, `vendorAgentTools`,
 `vendorMigrations`, `vendorSchemaSql`, `vendorSqlDocs`, and the slice-0 files `billsVendorDeny`,
 `siteDetailVendorProjection`, `siteWriteVendorGuard`. `test/_vendorWorld.ts` is an in-memory database that
 evaluates `where` and ignores `select`. No test touches a real database, so the SQL itself is unproven until applied.
 
 ## Known limits
+- A number shared as described above gets no WhatsApp code; use the e-mail code.
+- The hourly WhatsApp code budget is shared with customers, and its count-then-insert is not atomic.
 - Reassigning a site does not move or close the previous vendor's jobs on it (they can no longer post site status).
 - No vendor owner / engineer split: everyone at a vendor sees that vendor's jobs, RFQs, quotes and bills.
 - No vendor bill upload, password management, offline mode or agent tools for RFQs.

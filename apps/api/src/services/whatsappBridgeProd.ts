@@ -15,19 +15,25 @@ import { createBridgeService, WHATSAPP_PROMPT_ADDENDUM } from "./whatsappBridge"
 import { createWhatsappBridgeRouter } from "../routes/whatsappBridge";
 import { runInBackground } from "../lib/backgroundTask";
 import { normalisePhone } from "./portalDomain";
-import { createWaOtpQueue, type WaOtpStore } from "./portalWaOtp";
+import { createVendorWaOtpQueue, createWaOtpQueue, type WaOtpStore } from "./portalWaOtp";
+import { parseVendorWaPolicy, vendorWaAllowed } from "./vendorWaPolicy";
+import { isVendorAccessBlocked } from "../lib/authPolicy";
 import type { OtpUserLoader } from "./whatsappBridge";
 
 /** Sign-in code recipient, from the database row only. */
 export const loadOtpUser: OtpUserLoader = async (userId) => {
-  const u = await prisma.user.findUnique({ where: { id: userId }, select: { isActive: true, customerId: true, customerLocationId: true, customerLocation: { select: { active: true } }, phone: true, role: { select: { key: true } } } });
-  return u ? { isActive: u.isActive && (!u.customerLocationId || !!u.customerLocation?.active), roleKey: u.role.key, customerId: u.customerId, phoneE164: normalisePhone(u.phone ?? "") } : null;
+  const u = await prisma.user.findUnique({ where: { id: userId }, select: { isActive: true, customerId: true, customerLocationId: true, customerLocation: { select: { active: true } }, phone: true, role: { select: { key: true } }, vendorId: true, vendor: { select: { status: true } } } });
+  return u ? { isActive: u.isActive && (!u.customerLocationId || !!u.customerLocation?.active), roleKey: u.role.key, customerId: u.customerId, phoneE164: normalisePhone(u.phone ?? ""), vendorId: u.vendorId, vendorBlocked: isVendorAccessBlocked(u) } : null;
 };
 export const prismaWaOtpStore: WaOtpStore = {
   countOtp: (since, phone) => prisma.whatsappOutbox.count({ where: { waGroup: "otp", createdAt: { gt: since }, ...(phone ? { recipientPhone: phone } : {}) } }),
   insert: async (row) => { await prisma.whatsappOutbox.createMany({ data: [row], skipDuplicates: true }); },
 };
 export const queueWaOtp = createWaOtpQueue({ store: prismaWaOtpStore, loadUser: loadOtpUser });
+/** Env is read on every call, so a change applies to the next request and the next claim. */
+export const vendorWaPolicy = () => parseVendorWaPolicy(process.env, normalisePhone);
+const vendorWaAllowedNow = (phoneE164: string) => vendorWaAllowed(vendorWaPolicy(), phoneE164);
+export const queueVendorWaOtp = createVendorWaOtpQueue({ store: prismaWaOtpStore, loadUser: loadOtpUser, allowed: vendorWaAllowedNow });
 
 /** WhatsApp turn prompt: the in-app prompt (already dated) + WhatsApp addendum + an explicit
  * IST date line at the end, so "today" questions on WhatsApp never fall back to a guessed date. */
@@ -42,6 +48,7 @@ export const whatsappBridgeService = createBridgeService({
   store: prismaBridgeStore,
   senders: prismaSenderStore,
   otpUser: loadOtpUser,
+  vendorWaAllowed: vendorWaAllowedNow,
   openTurn: openWhatsappTurn,
   runTurn: runAgentTurn,
   buildSystemPrompt: ({ group }) => buildWhatsappSystemPrompt(new Date(), group === "customer"),

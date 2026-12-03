@@ -7,6 +7,7 @@ import bcrypt from "bcryptjs";
 import { ALL_ACTORS, fakeUsers, replace, serveRouter } from "./_fakePrisma";
 import { createVendorUsersRouter } from "../src/routes/vendorUsers";
 import { authenticate } from "../src/middleware/auth";
+import { fakeNormalise } from "./_fakeWaPhone";
 import { renderEmail } from "../src/services/notifications/emailTemplates";
 
 function world() {
@@ -112,4 +113,79 @@ test("the invite e-mail escapes the vendor name", () => {
   const mail = renderEmail("vendor_invite", { vendorName: "<b>x</b>", loginUrl: "https://vendor.example.test/login" });
   assert.ok(!mail.html.includes("<b>x</b>"));
   assert.match(mail.text, /vendor\.example\.test\/login/);
+});
+
+// ---- mobile number for WhatsApp sign-in ----
+function phoneWorld() {
+  const users: any[] = [
+    { id: "uA", email: "a@example.test", vendorId: "vA", name: "A", isActive: true, phone: null, createdAt: new Date(), roleKey: "erection_engineer" },
+    { id: "uStaff", email: "s@example.test", vendorId: null, name: "S", isActive: true, phone: "0000000002", createdAt: new Date(), roleKey: "management" },
+  ];
+  const clash = { value: false };
+  const p2002 = () => Object.assign(new Error("unique"), { code: "P2002", meta: { target: ["phone"] } });
+  const db = {
+    vendor: { findUnique: async () => ({ id: "vA", name: "TEST Vendor Alpha", status: "approved" }) },
+    role: { findUniqueOrThrow: async () => ({ id: "role-eng" }) },
+    user: {
+      findMany: async ({ where }: any) => (where.phone ? users.filter((u) => u.phone !== null) : users.filter((u) => u.vendorId === where.vendorId)),
+      findFirst: async ({ where }: any) => (where.email ? null : users.find((u) => u.id === where.id && u.vendorId === where.vendorId && u.roleKey === where.role.key) ?? null),
+      create: async ({ data }: any) => { if (clash.value) throw p2002(); const u = { id: "u" + users.length, createdAt: new Date(), ...data }; users.push(u); return u; },
+      update: async ({ where, data }: any) => { if (clash.value) throw p2002(); return Object.assign(users.find((u) => u.id === where.id), data); },
+    },
+  };
+  const router = createVendorUsersRouter({ authenticate, db, normalise: fakeNormalise, portalUrl: () => "https://vendor.example.test", notify: async () => [] });
+  return { users, clash, router };
+}
+
+test("staff set, change and clear a vendor user's mobile; stored normalised, duplicates refused, never logged", async (t) => {
+  fakeUsers(t);
+  const logs: string[] = [];
+  for (const k of ["log", "error", "warn", "info"] as const) t.mock.method(console, k, (...a: unknown[]) => void logs.push(a.map(String).join(" ")));
+  const w = phoneWorld();
+  const call = await serveRouter(t, "/vendors", w.router);
+  const set = (phone: unknown, user = "uA", vendor = "vA") => call("staff", "PUT", `/vendors/${vendor}/users/${user}/phone`, { phone });
+
+  const ok = await set("+91 00000-00001");
+  assert.equal(ok.status, 200, ok.text);
+  assert.equal(w.users[0].phone, "+910000000001");
+  assert.equal(ok.body.phone, "+910000000001");
+  assert.equal((await set("0000000001")).status, 200, "its own number again");
+  assert.equal((await set("12345")).status, 400);
+  assert.equal((await set("0000000002")).status, 409, "same number in another format on another login");
+  assert.equal((await set("+910000000003", "uStaff")).status, 404, "not this vendor's user");
+  assert.equal((await set("+910000000003", "uA", "vB")).status, 404);
+  w.clash.value = true;
+  assert.equal((await set("+910000000003")).status, 409, "unique constraint");
+  w.clash.value = false;
+  assert.equal((await set(null)).status, 200);
+  assert.equal(w.users[0].phone, null);
+  assert.deepEqual(logs, []);
+});
+
+test("invite takes an optional mobile, validated the same way", async (t) => {
+  fakeUsers(t);
+  const w = phoneWorld();
+  const call = await serveRouter(t, "/vendors", w.router);
+  const invite = (email: string, phone?: string) => call("staff", "POST", "/vendors/vA/users", { name: "N", email, phone });
+  assert.equal((await invite("n1@example.test", "12345")).status, 400);
+  assert.equal((await invite("n1@example.test", "+910000000002")).status, 409);
+  const ok = await invite("n1@example.test", "0000000004");
+  assert.equal(ok.status, 201, ok.text);
+  assert.equal(ok.body.phone, "+910000000004");
+  const none = await invite("n2@example.test", "");
+  assert.equal(none.status, 201);
+  assert.equal(none.body.phone, null);
+  w.clash.value = true;
+  assert.equal((await invite("n3@example.test", "0000000005")).status, 409);
+});
+
+test("mobile route: only staff holding manage_vendors", async (t) => {
+  fakeUsers(t);
+  const w = phoneWorld();
+  const call = await serveRouter(t, "/vendors", w.router);
+  for (const actor of [...ALL_ACTORS, "staffNoKeys", "internalEngineer"] as const) {
+    if (actor === "staff") continue;
+    assert.equal((await call(actor, "PUT", "/vendors/vA/users/uA/phone", { phone: "0000000001" })).status, actor === "anon" ? 401 : 403, actor);
+  }
+  assert.equal(w.users[0].phone, null);
 });

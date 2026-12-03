@@ -30,6 +30,8 @@ Agent QA question set: `docs/agent-test-checklist.md`.
   write the message file without a BOM (Write tool or bash, not PowerShell `>`).
 
 ## Rules that must not be re-derived (details in HANDOVER section 7)
+- WhatsApp sign-in codes: the recipient is only ever the number on the user's row; the customer and vendor queues stay
+  separate; vendor sends are off unless the env switch or allow-list is set (`docs/VENDOR_PORTAL.md`).
 - Money: reuse `services/paymentSplit.ts`, `settlement.ts`, `payables.ts`, `ageing.ts`; revenue =
   tax invoices only, state period (Indian FY) and basis; purchase orders are not payables.
 - Open order = site not yet Commissioned (seq 11; sign-off 12 also closed); no site = open.

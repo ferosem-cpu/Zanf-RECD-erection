@@ -124,13 +124,16 @@ export const OTP_GROUP = "otp";
 export const OTP_TTL_MS = 5 * 60_000;
 export const isOtpRow = (r: Pick<OutboxRow, "waGroup" | "inboundId" | "mappingId">) =>
   r.waGroup === OTP_GROUP && r.inboundId.startsWith("otp:") && r.mappingId.startsWith("otp:") && r.mappingId.length > 4;
-/** The customer user behind a sign-in code row, read from the database (never from the request). */
-export type OtpUserLoader = (userId: string) => Promise<{ isActive: boolean; roleKey: string; customerId: string | null; phoneE164: string | null } | null>;
+/** The user behind a sign-in code row, read from the database (never from the request). vendorId and vendorBlocked
+ * are only needed for vendor.zanf.org codes; a loader that leaves them out never passes the vendor check. */
+export type OtpUserLoader = (userId: string) => Promise<{ isActive: boolean; roleKey: string; customerId: string | null; phoneE164: string | null; vendorId?: string | null; vendorBlocked?: boolean } | null>;
 
 export interface BridgeDeps {
   store: WaBridgeStore;
   /** Required for portal sign-in code rows; without it those rows are discarded (fail closed). */
   otpUser?: OtpUserLoader;
+  /** The vendor WhatsApp switch and allow-list, asked again at poll and claim; without it vendor code rows are discarded. */
+  vendorWaAllowed?: (phoneE164: string) => boolean;
   senders: SenderStore;
   openTurn: OpenTurn;
   runTurn: (params: RunAgentTurnParams) => Promise<RunAgentTurnResult>;
@@ -316,12 +319,16 @@ export function createBridgeService(deps: BridgeDeps) {
     return deps.openTurn(identity);
   }
 
-  /** Sign-in code: the user must still be an active customer with the same mobile number the code was queued for. */
+  /** Sign-in code: the user must still have the mobile number the code was queued for, and be either an active customer
+   * or an active engineer of an approved vendor that the vendor WhatsApp policy still allows. */
   async function reauthorizeOtp(row: OutboxRow): Promise<boolean> {
     try {
       if (!deps.otpUser) return false;
       const u = await deps.otpUser(row.mappingId.slice(4));
-      return !!u && u.isActive && u.roleKey === "customer" && !!u.customerId && !!u.phoneE164 && u.phoneE164 === row.recipientPhone && !row.recipientLid;
+      const customer = !!u && u.isActive && u.roleKey === "customer" && !!u.customerId && !!u.phoneE164 && u.phoneE164 === row.recipientPhone && !row.recipientLid;
+      if (customer) return true;
+      return !!u && u.isActive && u.roleKey === "erection_engineer" && !u.customerId && !!u.vendorId && u.vendorBlocked === false
+        && !!u.phoneE164 && u.phoneE164 === row.recipientPhone && !row.recipientLid && !!deps.vendorWaAllowed && deps.vendorWaAllowed(u.phoneE164);
     } catch {
       return false;
     }

@@ -2,6 +2,7 @@ import "dotenv/config";
 import express, { type ErrorRequestHandler } from "express";
 import cors from "cors";
 import { authRouter } from "./routes/auth";
+import { vendorWaLoginRouter } from "./services/vendorWaLoginProd";
 import { ordersRouter } from "./routes/orders";
 import { sitesRouter } from "./routes/sites";
 import { complaintsRouter } from "./routes/complaints";
@@ -67,6 +68,7 @@ app.use(express.json({ limit: "10mb" }));
 app.get("/health", (_req, res) => res.json({ ok: true }));
 
 app.use("/auth", authRouter);
+app.use("/auth", vendorWaLoginRouter);
 app.use("/orders", ordersRouter);
 app.use("/customers", customersRouter);
 app.use("/products", productsRouter);
