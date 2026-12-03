@@ -37,7 +37,7 @@ export function CustomerPortalAccess({ customerId, canManage }: { customerId: st
       setLocations(l); setContacts(c); setSites(s);
     } catch (e) { setErr(e instanceof Error ? e.message : "Could not load portal access"); }
   }, [customerId]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { if (canManage) void load(); }, [load, canManage]);
 
   async function run(fn: () => Promise<unknown>) {
     setBusy(true); setErr(null);
@@ -63,12 +63,19 @@ export function CustomerPortalAccess({ customerId, canManage }: { customerId: st
     void run(async () => { const r = await put("/customers/" + customerId + "/sites/unassign", { siteIds: unassignIds }) as { unassigned: number }; setNote(plural(r.unassigned) + " no longer " + (r.unassigned === 1 ? "has" : "have") + " a location."); setPicked([]); });
   }
 
+  // The API refuses to even list this data without manage_orders, so say why instead of showing empty lists and "Forbidden".
+  if (!canManage) return (
+    <section className="card p-5 space-y-1" data-testid="customer-portal-access">
+      <h2 className="text-sm font-semibold">Customer Portal access</h2>
+      <p className="text-xs text-gray-600">Not available for your role: viewing and managing portal access needs the &quot;Create / manage orders&quot; permission (Super Admin, Owner / Admin, Management, Sales).</p>
+    </section>
+  );
+
   return (
     <section className="card p-5 space-y-5" data-testid="customer-portal-access">
       <div>
         <h2 className="text-sm font-semibold">Customer Portal access</h2>
         <p className="text-xs text-gray-500">A portal user with no location is a customer admin and sees every site of this customer. A user with a location sees only that location&apos;s sites, orders and complaints.</p>
-        {!canManage && <p className="mt-1 text-xs text-gray-600" data-testid="portal-access-view-only">View only: managing portal access needs the &quot;Create / manage orders&quot; permission (Super Admin, Owner / Admin, Management, Sales).</p>}
       </div>
       {err && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{err}</div>}
 
@@ -81,21 +88,19 @@ export function CustomerPortalAccess({ customerId, canManage }: { customerId: st
               <span className={"font-medium " + (l.active ? "" : "text-gray-400 line-through")}>{l.name}</span>
               <span className="text-xs text-gray-400">{l.userCount ?? 0} user{l.userCount === 1 ? "" : "s"} · {l.siteCount ?? 0} site{l.siteCount === 1 ? "" : "s"}</span>
               {!l.active && <span className="badge">Deactivated</span>}
-              {canManage && (
-                <span className="ml-auto flex gap-2">
+              <span className="ml-auto flex gap-2">
                   <button type="button" className="text-xs font-medium text-[var(--theme-accent)] disabled:opacity-50" disabled={busy}
                     onClick={() => { const n = window.prompt("Rename location", l.name); if (n && n.trim() && n.trim() !== l.name) void run(() => put("/customers/" + customerId + "/locations/" + l.id, { name: n.trim() })); }}>Rename</button>
                   <button type="button" className="text-xs font-medium text-gray-600 disabled:opacity-50" disabled={busy}
                     onClick={() => { if (l.active && !window.confirm("Deactivate " + l.name + "? Its portal users will not be able to sign in until it is reactivated or they are moved.")) return; void run(() => put("/customers/" + customerId + "/locations/" + l.id, { active: !l.active })); }}>{l.active ? "Deactivate" : "Reactivate"}</button>
-                </span>)}
+                </span>
             </li>))}
         </ul>
-        {canManage && (
-          <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (locHint) return; void run(async () => { await api("/customers/" + customerId + "/locations", { method: "POST", body: JSON.stringify({ name: newLoc.trim() }) }); setNewLoc(""); }); }}>
+        <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (locHint) return; void run(async () => { await api("/customers/" + customerId + "/locations", { method: "POST", body: JSON.stringify({ name: newLoc.trim() }) }); setNewLoc(""); }); }}>
             <input className="input flex-1" placeholder="New location name, e.g. Bangalore" value={newLoc} maxLength={80} onChange={(e) => setNewLoc(e.target.value)} aria-label="New location name" aria-describedby="add-location-hint" />
             <button className="btn-primary px-4 py-2 text-sm" disabled={busy || !!locHint}>Add location</button>
             <p id="add-location-hint" className={"w-full text-xs " + (locHint ? "text-gray-600" : "text-green-700")}>{locHint || "Ready: add " + newLoc.trim() + "."}</p>
-          </form>)}
+          </form>
       </div>
 
       <div className="space-y-2" data-testid="assign-sites">
@@ -110,15 +115,14 @@ export function CustomerPortalAccess({ customerId, canManage }: { customerId: st
           <ul className="max-h-64 divide-y divide-gray-100 overflow-y-auto rounded-lg border border-gray-200">
             {visibleSites.map((s) => (
               <li key={s.id} className="flex items-center gap-2 px-3 py-1.5 text-sm">
-                {canManage && <input type="checkbox" checked={picked.includes(s.id)} aria-label={"Select " + s.name} onChange={(e) => setPicked(e.target.checked ? [...picked, s.id] : picked.filter((x) => x !== s.id))} />}
+                <input type="checkbox" checked={picked.includes(s.id)} aria-label={"Select " + s.name} onChange={(e) => setPicked(e.target.checked ? [...picked, s.id] : picked.filter((x) => x !== s.id))} />
                 <span className="font-medium">{s.name}</span>
                 <span className="text-xs text-gray-500">{s.orderNumber ?? ""}{s.product ? " · " + s.product : ""}{s.stage ? " · " + s.stage : ""}</span>
                 {shortAddress(s) && <span className="text-xs text-gray-700" title={fullAddress(s)}>{shortAddress(s)}</span>}
                 <span className="ml-auto text-xs text-gray-500">{s.customerLocationId ? (locations.find((l) => l.id === s.customerLocationId)?.name ?? "Location") : "No location"}</span>
               </li>))}
           </ul>)}
-        {canManage && (
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="text-xs font-medium text-[var(--theme-accent)]" onClick={() => setPicked([...new Set([...picked, ...visibleSites.map((s) => s.id)])])}>Select all shown</button>
             {picked.length > 0 && <button type="button" className="text-xs font-medium text-gray-600" onClick={() => setPicked([])}>Clear selection ({picked.length})</button>}
             <label className="text-xs text-gray-500" htmlFor="assign-target">Location</label>
@@ -130,7 +134,7 @@ export function CustomerPortalAccess({ customerId, canManage }: { customerId: st
             <button type="button" className="btn-secondary px-4 py-2 text-sm" disabled={busy || !!unassignMsg} aria-describedby="unassign-hint" onClick={unassign}>Remove location from {unassignIds.length || ""} selected</button>
             <p id="assign-hint" className={"w-full text-xs " + (assignMsg ? "text-gray-600" : "text-green-700")}>{assignMsg || assignReady(targetLoc!.name, picked.length)}</p>
             <p id="unassign-hint" className={"w-full text-xs " + (unassignMsg ? "text-gray-600" : "text-green-700")}>{unassignMsg || "Ready: remove the location from " + plural(unassignIds.length) + "."}</p>
-          </div>)}
+          </div>
       </div>
 
       <div className="space-y-2">
@@ -145,8 +149,7 @@ export function CustomerPortalAccess({ customerId, canManage }: { customerId: st
                 {!c.isActive && <span className="badge">Inactive</span>}
                 <span className="ml-auto text-xs text-gray-500">{accessLabel(locations, c.customerLocationId)}</span>
               </div>
-              {canManage && (
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                   <label className="text-xs text-gray-500" htmlFor={"loc-" + c.id}>Location</label>
                   <select id={"loc-" + c.id} className="input !py-1 text-xs" value={c.customerLocationId ?? ""} disabled={busy}
                     onChange={(e) => void run(() => put("/customers/" + customerId + "/contacts/" + c.id, { customerLocationId: e.target.value || null }))}>
@@ -161,11 +164,10 @@ export function CustomerPortalAccess({ customerId, canManage }: { customerId: st
                       void run(async () => { await put("/customers/" + customerId + "/contacts/" + c.id, { phone: n }); setMob((m) => { const x = { ...m }; delete x[c.id]; return x; }); }); }}>Save mobile</button>
                   <button type="button" className="text-xs font-medium text-gray-600 disabled:opacity-50" disabled={busy}
                     onClick={() => void run(() => put("/customers/" + customerId + "/contacts/" + c.id, { isActive: !c.isActive }))}>{c.isActive ? "Deactivate user" : "Reactivate user"}</button>
-                </div>)}
+                </div>
             </li>))}
         </ul>
-        {canManage && (
-          <form className="grid gap-2 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); const m = normaliseMobile(nu.phone); if (m === null) { setErr("Enter a valid 10-digit Indian mobile number (starts with 6-9), or leave it blank."); return; } void run(async () => {
+        <form className="grid gap-2 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); const m = normaliseMobile(nu.phone); if (m === null) { setErr("Enter a valid 10-digit Indian mobile number (starts with 6-9), or leave it blank."); return; } void run(async () => {
             await api("/customers/" + customerId + "/contacts", { method: "POST", body: JSON.stringify({ name: nu.name.trim(), email: nu.email.trim(), ...(m ? { phone: m } : {}), customerLocationId: nu.customerLocationId || null }) });
             setNu({ name: "", email: "", phone: "", customerLocationId: "" });
           }); }}>
@@ -186,7 +188,7 @@ export function CustomerPortalAccess({ customerId, canManage }: { customerId: st
             </label>
             <button className="btn-primary px-4 py-2 text-sm sm:col-span-2" disabled={busy || !!userHint} aria-describedby="add-user-hint">Add portal user</button>
             <p id="add-user-hint" className={"text-xs sm:col-span-2 " + (userHint ? "text-gray-600" : "text-green-700")}>{userHint || "Ready: add " + nu.name.trim() + " as a portal user."}</p>
-          </form>)}
+          </form>
       </div>
     </section>
   );
