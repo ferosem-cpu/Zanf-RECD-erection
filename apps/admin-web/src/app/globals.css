@@ -52,7 +52,8 @@ body {
 }
 /* Disabled is a solid grey with readable text, whatever the theme colour: a faded theme colour looked broken. */
 .btn-primary:disabled {
-  opacity: 1;
+  /* !important: many buttons also carry Tailwind's disabled:opacity-50, which is emitted later and would fade the grey. */
+  opacity: 1 !important;
   background-color: #E5E7EB;
   color: #4B5563;
   cursor: not-allowed;
