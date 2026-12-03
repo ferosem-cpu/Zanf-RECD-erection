@@ -180,6 +180,11 @@ customersRouter.get(
 );
 
 // ---------- Customer Portal: locations (branches) and portal contacts. Same permission as the rest of customer management. ----------
+/** Portal access is administered by ZanF staff only: customer and vendor accounts are refused whatever permissions their role holds. */
+const isPortalAccount = (req: AuthenticatedRequest): boolean => !!(req.auth!.customerId || req.auth!.vendorId);
+const siteIdsBody = z.object({ siteIds: z.array(z.string().min(1).max(40)).min(1).max(200) }).strict();
+const SITE_IDS_MESSAGE = "Choose between 1 and 200 sites";
+
 const locationName = z.string().trim().min(1, "Enter a location name").max(80);
 
 /** A location must belong to this customer (and, when assigning, be active). Returns null when it does not. */
@@ -190,14 +195,16 @@ async function ownLocation(customerId: string, locationId: string, mustBeActive:
 const dupName = async (customerId: string, name: string, exceptId?: string) =>
   !!(await prisma.customerLocation.findFirst({ where: { customerId, name: { equals: name, mode: "insensitive" }, ...(exceptId ? { id: { not: exceptId } } : {}) }, select: { id: true } }));
 
-customersRouter.get("/:id/locations", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req, res) => {
+customersRouter.get("/:id/locations", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req: AuthenticatedRequest, res) => {
+  if (isPortalAccount(req)) return res.status(403).json({ error: "Forbidden" });
   const customerId = asString(req.params.id);
   if (!(await prisma.customer.findUnique({ where: { id: customerId }, select: { id: true } }))) return res.status(404).json({ error: "Customer not found" });
   const rows = await prisma.customerLocation.findMany({ where: { customerId }, orderBy: { name: "asc" }, include: { _count: { select: { users: true, sites: true } } } });
   res.json(rows.map((l) => ({ id: l.id, name: l.name, active: l.active, userCount: l._count.users, siteCount: l._count.sites })));
 });
 
-customersRouter.post("/:id/locations", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req, res) => {
+customersRouter.post("/:id/locations", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req: AuthenticatedRequest, res) => {
+  if (isPortalAccount(req)) return res.status(403).json({ error: "Forbidden" });
   const customerId = asString(req.params.id);
   const p = z.object({ name: locationName }).strict().safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: "Enter a location name" });
@@ -207,7 +214,8 @@ customersRouter.post("/:id/locations", requirePermission(PERMISSION_KEY.MANAGE_O
   res.status(201).json({ id: l.id, name: l.name, active: l.active, userCount: 0, siteCount: 0 });
 });
 
-customersRouter.put("/:id/locations/:locId", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req, res) => {
+customersRouter.put("/:id/locations/:locId", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req: AuthenticatedRequest, res) => {
+  if (isPortalAccount(req)) return res.status(403).json({ error: "Forbidden" });
   const customerId = asString(req.params.id);
   const p = z.object({ name: locationName.optional(), active: z.boolean().optional() }).strict().safeParse(req.body);
   if (!p.success || (p.data.name === undefined && p.data.active === undefined)) return res.status(400).json({ error: "Nothing to change" });
@@ -222,7 +230,7 @@ const cityOf = (parts: unknown): string | null => { const c = (parts as { city?:
 
 /** Bulk assignment of existing sites to a location (staff). GET lists every site of the customer with its current location; PUT moves the chosen sites. */
 customersRouter.get("/:id/sites", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req: AuthenticatedRequest, res) => {
-  if (req.auth!.customerId || req.auth!.vendorId) return res.status(403).json({ error: "Forbidden" });
+  if (isPortalAccount(req)) return res.status(403).json({ error: "Forbidden" });
   const customerId = asString(req.params.id);
   if (!(await prisma.customer.findUnique({ where: { id: customerId }, select: { id: true } }))) return res.status(404).json({ error: "Customer not found" });
   const rows = await prisma.site.findMany({
@@ -233,10 +241,10 @@ customersRouter.get("/:id/sites", requirePermission(PERMISSION_KEY.MANAGE_ORDERS
 });
 
 customersRouter.put("/:id/locations/:locId/sites", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req: AuthenticatedRequest, res) => {
-  if (req.auth!.customerId || req.auth!.vendorId) return res.status(403).json({ error: "Forbidden" });
+  if (isPortalAccount(req)) return res.status(403).json({ error: "Forbidden" });
   const customerId = asString(req.params.id);
-  const p = z.object({ siteIds: z.array(z.string().min(1).max(40)).min(1).max(200) }).strict().safeParse(req.body);
-  if (!p.success) return res.status(400).json({ error: "Choose between 1 and 200 sites" });
+  const p = siteIdsBody.safeParse(req.body);
+  if (!p.success) return res.status(400).json({ error: SITE_IDS_MESSAGE });
   const l = await ownLocation(customerId, asString(req.params.locId), true);
   if (!l) return res.status(400).json({ error: "Choose one of this customer's active locations" });
   const ids = [...new Set(p.data.siteIds)];
@@ -245,9 +253,22 @@ customersRouter.put("/:id/locations/:locId/sites", requirePermission(PERMISSION_
   res.json({ assigned: r.count, requested: ids.length, location: l.name });
 });
 
+/** Bulk unassign: the chosen sites of this customer lose their location (customer admins still see them). */
+customersRouter.put("/:id/sites/unassign", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req: AuthenticatedRequest, res) => {
+  if (isPortalAccount(req)) return res.status(403).json({ error: "Forbidden" });
+  const customerId = asString(req.params.id);
+  const p = siteIdsBody.safeParse(req.body);
+  if (!p.success) return res.status(400).json({ error: SITE_IDS_MESSAGE });
+  if (!(await prisma.customer.findUnique({ where: { id: customerId }, select: { id: true } }))) return res.status(404).json({ error: "Customer not found" });
+  const ids = [...new Set(p.data.siteIds)];
+  const r = await prisma.site.updateMany({ where: { id: { in: ids }, order: { customerId }, customerLocationId: { not: null } }, data: { customerLocationId: null } });
+  res.json({ unassigned: r.count, requested: ids.length });
+});
+
 const contactSelect = { id: true, name: true, email: true, phone: true, isActive: true, customerLocationId: true } as const;
 
-customersRouter.get("/:id/contacts", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req, res) => {
+customersRouter.get("/:id/contacts", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req: AuthenticatedRequest, res) => {
+  if (isPortalAccount(req)) return res.status(403).json({ error: "Forbidden" });
   const customerId = asString(req.params.id);
   if (!(await prisma.customer.findUnique({ where: { id: customerId }, select: { id: true } }))) return res.status(404).json({ error: "Customer not found" });
   res.json(await prisma.user.findMany({ where: { customerId, role: { key: ROLE_KEY.CUSTOMER } }, select: contactSelect, orderBy: { createdAt: "asc" } }));
@@ -260,7 +281,8 @@ const contactBody = z.object({
   customerLocationId: z.string().max(40).nullable().optional(),
 }).strict();
 
-customersRouter.post("/:id/contacts", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req, res) => {
+customersRouter.post("/:id/contacts", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req: AuthenticatedRequest, res) => {
+  if (isPortalAccount(req)) return res.status(403).json({ error: "Forbidden" });
   const customerId = asString(req.params.id);
   const p = contactBody.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.issues[0]?.message ?? "Invalid request" });
@@ -278,7 +300,8 @@ customersRouter.post("/:id/contacts", requirePermission(PERMISSION_KEY.MANAGE_OR
   res.status(201).json(u);
 });
 
-customersRouter.put("/:id/contacts/:userId", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req, res) => {
+customersRouter.put("/:id/contacts/:userId", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), async (req: AuthenticatedRequest, res) => {
+  if (isPortalAccount(req)) return res.status(403).json({ error: "Forbidden" });
   const customerId = asString(req.params.id);
   const p = contactBody.partial().extend({ isActive: z.boolean().optional() }).strict().safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: p.error.issues[0]?.message ?? "Invalid request" });
