@@ -203,3 +203,9 @@ export async function openFileFromApi(path: string): Promise<void> {
     throw err;
   }
 }
+
+/** Raw file upload: the request body is the file itself (the API reads its type from the bytes). */
+export async function uploadFile<T>(path: string, file: Blob): Promise<T> {
+  const res = await fetchFile(path, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+  return (await res.json()) as T;
+}

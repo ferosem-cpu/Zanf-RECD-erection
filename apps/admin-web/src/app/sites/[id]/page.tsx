@@ -7,6 +7,7 @@ import { PortalSiteInfo, type PortalSiteFields } from "@/components/PortalSiteIn
 import { SiteLocationSelect } from "@/components/SiteLocationSelect";
 import { useAuth } from "@/components/AuthContext";
 import { SiteCostsSection } from "@/components/SiteCostsSection";
+import { SiteVendorJobs } from "@/components/SiteVendorJobs";
 import { latestStatusIdForStage, latestStatusKeyForStage, reopenReason } from "@/lib/siteStageForm";
 import VoiceStatus from "@/components/VoiceStatus";
 import VoiceNoteInfo, { type VoiceNote } from "@/components/VoiceNoteInfo";
@@ -1196,6 +1197,8 @@ export default function SiteDetailPage() {
           {site.photos.length === 0 && <p className="text-sm text-gray-400">No photos uploaded yet.</p>}
         </div>
       </section>
+
+      <SiteVendorJobs siteId={site.id} />
 
       <SiteCostsSection siteId={site.id} />
     </div>

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { ROUTE_PERMISSIONS, matchRoute, canAccessPath, firstLanding } from "../src/lib/routeAccess";
+import { ROUTE_PERMISSIONS, matchRoute, canAccessPath, firstLanding, visiblePermissions } from "../src/lib/routeAccess";
 
 // Production role grants as of 2026-09-27 (RolePermission rows), for the roles whose testing
 // exposed the guard mismatches.
@@ -55,6 +55,19 @@ test("Service Team: complaints and sites yes, finance no; lands on /sites", () =
   assert.equal(canAccessPath(SERVICE_TEAM, "/complaints"), true);
   assert.equal(canAccessPath(SERVICE_TEAM, "/finance"), false);
   assert.equal(firstLanding(SERVICE_TEAM), "/sites");
+});
+
+test("vendor accounts are not offered the supplier-invoice pages the server now refuses", () => {
+  const vendor = { vendorId: "v1", permissions: visiblePermissions({ vendorId: "v1", permissions: ENGINEER }) };
+  assert.equal(canAccessPath(vendor.permissions, "/finance/vendor-invoices"), false);
+  assert.equal(canAccessPath(vendor.permissions, "/sites"), true);
+  assert.deepEqual(visiblePermissions({ vendorId: null, permissions: ENGINEER }), ENGINEER);
+});
+
+test("RFQ pages need manage_rfqs", () => {
+  assert.equal(canAccessPath(["manage_rfqs"], "/rfqs"), true);
+  assert.equal(canAccessPath(["manage_rfqs"], "/rfqs/abc"), true);
+  for (const perms of [ENGINEER, FINANCE, SALES]) assert.equal(canAccessPath(perms, "/rfqs"), false);
 });
 
 test("newly guarded pages: products, customer POs, reports", () => {

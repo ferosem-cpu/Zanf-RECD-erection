@@ -89,8 +89,9 @@ workOrdersRouter.get(
     const { userId, vendorId } = req.auth!;
     const filterVendor = asOptionalString(req.query.vendorId);
     // Managers/dispatchers see everything; field engineers see only work orders assigned to them.
+    const filterSite = asOptionalString(req.query.siteId);
     const where = canManageJobs(req)
-      ? filterVendor ? { vendorId: filterVendor } : {}
+      ? { ...(filterVendor ? { vendorId: filterVendor } : {}), ...(filterSite ? { siteId: filterSite } : {}) }
       : vendorId
         ? { assignedToId: userId, OR: [{ vendorId: null }, { vendorId, status: { not: WORK_ORDER_STATUS.DRAFT } }] }
         : { assignedToId: userId };
