@@ -36,6 +36,19 @@ export const verifyEmailOtpSchema = z.object({
   code: z.string().length(6),
 });
 
+// vendor.zanf.org sign-in code over WhatsApp: exactly one of phone or e-mail identifies the account. Strict, so a
+// request can't carry a recipient, user id or message text. A phone here is only a lookup key.
+const waPhone = z.string().trim().min(1).max(40);
+const waCode = z.string().regex(/^\d{6}$/);
+export const requestVendorWaOtpSchema = z.union([
+  z.object({ phone: waPhone }).strict(),
+  z.object({ email: normalizedEmail }).strict(),
+]);
+export const verifyVendorWaOtpSchema = z.union([
+  z.object({ phone: waPhone, code: waCode }).strict(),
+  z.object({ email: normalizedEmail, code: waCode }).strict(),
+]);
+
 export const googleLoginSchema = z.object({
   /** The ID token returned by Google Identity Services' credential callback (a signed JWT). */
   credential: z.string().min(1),
@@ -327,7 +340,11 @@ export const createVendorUserSchema = z.object({
   name: z.string().trim().min(1).max(120),
   email: normalizedEmail,
   title: z.string().trim().max(80).optional(),
+  /** Optional mobile for WhatsApp sign-in; the API normalises and validates it. */
+  phone: z.string().trim().max(40).optional(),
 });
+
+export const vendorUserPhoneSchema = z.object({ phone: z.string().trim().max(40).nullable() }).strict();
 
 /** vendor.zanf.org: a vendor moves its own job forward. */
 export const vendorJobStatusSchema = z.object({
