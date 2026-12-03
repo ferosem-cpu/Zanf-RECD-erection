@@ -18,6 +18,7 @@ export const ROUTE_PERMISSIONS: Record<string, string[]> = {
   "/users": ["manage_users"],
   "/settings": ["manage_settings"],
   "/work-orders": ["manage_work_orders", "act_assigned_work_orders"],
+  "/rfqs": ["manage_rfqs"],
 
   // Reports hub = any report card's permission; each report page = its own card's permission.
   "/reports": ["view_site_status", "view_finance_dashboard", "manage_orders", "manage_quotations", "manage_invoices", "manage_vendors"],
@@ -45,6 +46,13 @@ export const ROUTE_PERMISSIONS: Record<string, string[]> = {
   "/purchase-orders": ["manage_purchase_orders"],
   "/expenses": ["manage_expenses"],
 };
+
+// Permissions the server refuses to vendor accounts whatever their role grants: never offer those pages.
+const NEVER_FOR_VENDORS = ["record_vendor_invoice", "approve_vendor_invoice"];
+
+export function visiblePermissions(user: { vendorId?: string | null; permissions: string[] }): string[] {
+  return user.vendorId ? user.permissions.filter((p) => !NEVER_FOR_VENDORS.includes(p)) : user.permissions;
+}
 
 // Where to send a staff user who lands on /login etc. - the first module they can actually open.
 export const LANDING_PRIORITY = ["/dashboard", "/sites", "/finance", "/complaints", "/work-orders", "/orders", "/customers", "/quotations", "/invoices", "/purchase-orders", "/expenses", "/vendors", "/users", "/settings"];

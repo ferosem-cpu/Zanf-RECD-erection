@@ -6,6 +6,7 @@ Agent QA question set: `docs/agent-test-checklist.md`.
 ## Layout
 - `apps/api` - Express 5 + Prisma 5 API (routes/, services/, agent/ = in-app AI agent and its tools).
 - `apps/admin-web` - Next.js 15 admin UI (app/ pages, lib/ helpers, components/).
+- `apps/vendor-web` - vendor.zanf.org (Next.js 15), see `docs/VENDOR_PORTAL.md`.
 - `apps/mobile` - Expo app, never runtime-tested; leave alone unless asked.
 - `packages/shared` - `@recd/shared` Zod schemas + constants, compiled to CommonJS (`dist/`).
 - `.claude-task/` - local task/progress files. Never commit it.
@@ -14,6 +15,7 @@ Agent QA question set: `docs/agent-test-checklist.md`.
 - `npm run build --workspace=packages/shared` (after any shared change)
 - `apps/api`: `npx prisma generate`, `npx tsc --noEmit`, `npm run build`
 - `apps/admin-web`: `npx tsc --noEmit`, `npm run build`
+- `apps/vendor-web`: `npm run build`, then `npx tsc --noEmit`
 - root: `npm test` (node:test via tsx; new test files must be listed in the app's package.json "test" script)
 - Tests use mocks/fakes only - never a real DB, LLM or Google API.
 

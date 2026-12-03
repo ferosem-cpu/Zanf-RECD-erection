@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
 import { api, setToken, clearToken } from "@/lib/apiClient";
+import { visiblePermissions } from "@/lib/routeAccess";
 import { apiAssetUrl } from "@/lib/images";
 import { useRouter } from "next/navigation";
 import { isSessionRejected, retryDelayMs, sessionWaitsForSettings } from "@/lib/sessionRetry";
@@ -108,7 +109,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       data.orderNumber = savedOrderNumber;
     }
 
-    setUser(data);
+    setUser({ ...data, permissions: visiblePermissions(data) });
 
     const { getStoredThemeKey } = require("@/lib/settingsStore");
     const waitForSettings = sessionWaitsForSettings(getStoredThemeKey());

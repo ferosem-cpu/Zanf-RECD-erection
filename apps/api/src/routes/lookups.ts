@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { prisma } from "../lib/prisma";
-import { authenticate } from "../middleware/auth";
+import { authenticate, type AuthenticatedRequest } from "../middleware/auth";
 import { PAYMENT_METHOD, EXPENSE_CATEGORY_KEY, WORK_ORDER_TASK_TYPE } from "@recd/shared";
 
 /**
@@ -59,8 +59,15 @@ lookupsRouter.get("/document-requirement-types", async (_req, res) => {
 /** Lightweight site/order/customer list for pickers - the Vendor Invoice allocations editor
  * (site + order + "link to my invoice" filtered by that order's customer) is the first
  * consumer, but this is generic enough for any future site/order picker. */
-lookupsRouter.get("/sites", async (_req, res) => {
+lookupsRouter.get("/sites", async (req: AuthenticatedRequest, res) => {
+  // External accounts only ever see their own sites here (vendor: assigned to it; customer: its orders).
+  const where = req.auth!.vendorId
+    ? { vendorId: req.auth!.vendorId }
+    : req.auth!.customerId
+      ? { order: { customerId: req.auth!.customerId } }
+      : undefined;
   const sites = await prisma.site.findMany({
+    where,
     select: {
       id: true,
       address: true,

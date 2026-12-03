@@ -14,6 +14,7 @@ import {
 } from "@recd/shared";
 import { prisma } from "../lib/prisma";
 import { authenticate, requirePermission, type AuthenticatedRequest } from "../middleware/auth";
+import { denyExternalAccounts } from "../middleware/denyExternalAccounts";
 import { asString } from "../lib/params";
 import { computeDocumentTotals } from "../services/taxCalc";
 import { nextDocumentNumber } from "../services/documentNumber";
@@ -101,6 +102,7 @@ purchaseOrdersRouter.get(
 purchaseOrdersRouter.post(
   "/suppliers/from-vendor",
   requirePermission(PERMISSION_KEY.MANAGE_PURCHASE_ORDERS, PERMISSION_KEY.RECORD_VENDOR_INVOICE),
+  denyExternalAccounts,
   async (req: AuthenticatedRequest, res) => {
     const vendorId = asString(req.body?.vendorId);
     const vendor = await prisma.vendor.findUnique({ where: { id: vendorId } });

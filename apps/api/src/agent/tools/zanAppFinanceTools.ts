@@ -166,7 +166,7 @@ const getPayables: AgentTool = {
   handler: async (input, auth) => {
     // Mirrors GET /finance/reports/payables (view_finance_dashboard) and GET /bills
     // (record/approve vendor invoice). Never for customers.
-    if (auth.customerId) return forbidden("payables");
+    if (auth.customerId || auth.vendorId) return forbidden("payables");
     if (!hasAny(auth, [PERMISSION_KEY.VIEW_FINANCE_DASHBOARD, PERMISSION_KEY.APPROVE_VENDOR_INVOICE, PERMISSION_KEY.RECORD_VENDOR_INVOICE])) {
       return forbidden("payables");
     }
@@ -334,7 +334,7 @@ const searchVendorBills: AgentTool = {
   },
   handler: async (input, auth) => {
     // Same permissions as GET /bills (record/approve vendor invoice) or the payables report.
-    if (auth.customerId) return forbidden("vendor invoices");
+    if (auth.customerId || auth.vendorId) return forbidden("vendor invoices");
     if (!hasAny(auth, [PERMISSION_KEY.VIEW_FINANCE_DASHBOARD, PERMISSION_KEY.APPROVE_VENDOR_INVOICE, PERMISSION_KEY.RECORD_VENDOR_INVOICE])) {
       return forbidden("vendor invoices");
     }

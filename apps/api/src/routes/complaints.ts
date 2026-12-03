@@ -5,6 +5,7 @@ import { prisma } from "../lib/prisma";
 import { authenticate, requirePermission, type AuthenticatedRequest } from "../middleware/auth";
 import { send as sendNotification } from "../services/notifications/notificationService";
 import { asString } from "../lib/params";
+import { narrowSiteInclude } from "../lib/externalViews";
 import { complaintListWhere, COMPLAINT_LIST_PERMISSIONS } from "../lib/complaintScope";
 import { z } from "zod";
 import { deleteOpenComplaint } from "../services/complaintDelete";
@@ -12,6 +13,14 @@ import { notifyPortalCustomers } from "../services/portalNotify";
 
 export const complaintsRouter = Router();
 complaintsRouter.use(authenticate);
+
+/** Managers (and a customer reading its own tickets) see the full customer block; field and vendor engineers do not. */
+function seesCustomerDetails(req: AuthenticatedRequest): boolean {
+  const { vendorId, customerId, permissions } = req.auth!;
+  if (vendorId) return false;
+  if (customerId) return true;
+  return permissions.has(PERMISSION_KEY.MANAGE_COMPLAINTS) || permissions.has(PERMISSION_KEY.VIEW_COMPLAINTS_OVERVIEW);
+}
 
 /** Best-effort notify: a provider failure must never roll back an already-committed write. */
 async function notifySafely(args: Parameters<typeof sendNotification>[0]) {
@@ -28,11 +37,12 @@ complaintsRouter.get(
   async (req: AuthenticatedRequest, res) => {
     // Scope the list to what the caller is allowed to see (see lib/complaintScope.ts).
     const where = complaintListWhere(req.auth!);
+    const wide = seesCustomerDetails(req);
 
     const complaints = await prisma.complaint.findMany({
       where,
       include: {
-        site: { include: { order: { include: { customer: true } } } },
+        site: wide ? { include: { order: { include: { customer: true } } } } : narrowSiteInclude,
         assignedTo: { select: { id: true, name: true } },
       },
       orderBy: { createdAt: "desc" },
@@ -180,7 +190,14 @@ complaintsRouter.patch(
       });
     }
 
-    res.json(complaint);
+    // The response never carries the customer's contact rows to non-managers (and never password hashes).
+    const { customer, ...rest } = complaint;
+    res.json({
+      ...rest,
+      customer: seesCustomerDetails(req)
+        ? { ...customer, contacts: customer.contacts.map(({ passwordHash: _omit, ...c }) => c) }
+        : { id: customer.id, name: customer.name },
+    });
   },
 );
 

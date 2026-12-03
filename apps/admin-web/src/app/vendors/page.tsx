@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/apiClient";
 import { DataTable, DataTableColumn } from "@/components/DataTable";
+import { VendorMembers } from "@/components/VendorMembers";
 
 interface Vendor {
   id: string;
@@ -37,6 +38,7 @@ export default function VendorsPage() {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [form, setForm] = useState(emptyForm);
+  const [membersOf, setMembersOf] = useState<Vendor | null>(null);
 
   const [archiveTarget, setArchiveTarget] = useState<Vendor | null>(null);
   const [archiveReassignTo, setArchiveReassignTo] = useState("");
@@ -254,6 +256,9 @@ export default function VendorsPage() {
                 ) : (
                   <>
                     <span className="text-xs text-gray-400">Approved {v.approvedAt ? new Date(v.approvedAt).toLocaleDateString() : ""}</span>
+                    <button onClick={() => setMembersOf(v)} className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50">
+                      Users
+                    </button>
                     <button
                       onClick={() => openArchive(v)}
                       disabled={busy === v.id}
@@ -339,6 +344,9 @@ export default function VendorsPage() {
                 ) : (
                   <>
                     <span className="text-xs text-gray-400">Approved {v.approvedAt ? new Date(v.approvedAt).toLocaleDateString() : ""}</span>
+                    <button onClick={() => setMembersOf(v)} className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50">
+                      Users
+                    </button>
                     <button
                       onClick={() => openArchive(v)}
                       disabled={busy === v.id}
@@ -355,6 +363,8 @@ export default function VendorsPage() {
           </div>
         )}
       </DataTable>
+
+      {membersOf && <VendorMembers vendor={membersOf} onClose={() => { setMembersOf(null); load(); }} />}
 
       {open && (
         <div className="modal-backdrop" onClick={() => setOpen(false)}>

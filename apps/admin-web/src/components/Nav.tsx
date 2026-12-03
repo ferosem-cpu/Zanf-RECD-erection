@@ -105,6 +105,16 @@ const operationsLinks = [
   },
 ];
 
+operationsLinks.push({
+  href: "/rfqs",
+  label: "RFQs",
+  icon: (
+    <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h6l6 6v10a2 2 0 01-2 2z" />
+    </svg>
+  ),
+});
+
 const financeLinks = [
   {
     href: "/finance",

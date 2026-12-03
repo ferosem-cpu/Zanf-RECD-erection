@@ -140,6 +140,8 @@ async function loadDetail(docType: DocType, id: string, auth: AgentAuthContext) 
       } else if (!auth.permissions.has(PERMISSION_KEY.MANAGE_ORDERS)) {
         return forbidden("orders");
       }
+      // An order carries its value and the customer's details: never for a vendor account.
+      if (auth.vendorId) return forbidden("orders");
       const order = await prisma.order.findUnique({
         where: { id },
         include: {
@@ -166,6 +168,17 @@ async function loadDetail(docType: DocType, id: string, auth: AgentAuthContext) 
         !auth.permissions.has(PERMISSION_KEY.ACT_ASSIGNED_WORK_ORDERS)
       )
         return forbidden("work orders");
+      if (auth.vendorId) {
+        // A vendor account: only its own vendor's live job, or a plain work order assigned to this user.
+        const mine = await prisma.workOrder.findFirst({
+          where: {
+            id,
+            OR: [{ vendorId: auth.vendorId, status: { not: "draft" } }, { vendorId: null, assignedToId: auth.userId }],
+          },
+          select: { id: true, workOrderNumber: true, title: true, taskType: true, status: true, scheduledDate: true, dueDate: true, instructions: true, site: { select: { companyName: true, address: true } } },
+        });
+        return mine ?? forbidden("work orders");
+      }
       return prisma.workOrder.findUnique({
         where: { id },
         include: {
