@@ -25,6 +25,7 @@ import {
 } from "@recd/shared";
 import { z } from "zod";
 import { prisma } from "../lib/prisma";
+import { denyExternalAccounts } from "../middleware/denyExternalAccounts";
 import { authenticate, requirePermission, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asString } from "../lib/params";
 import { computeDocumentTotals } from "../services/taxCalc";
@@ -35,6 +36,9 @@ import { attachmentCreateRows, attachmentMetaSelect, attachmentsError, contentDi
 
 export const billsRouter = Router();
 billsRouter.use(authenticate);
+// Every supplier's bills and payments: never for vendor or customer accounts, whatever their role
+// grants (erection_engineer holds record_vendor_invoice). Vendors read their own via /vendor/bills.
+billsRouter.use(denyExternalAccounts);
 
 const CAPTURE = [PERMISSION_KEY.RECORD_VENDOR_INVOICE, PERMISSION_KEY.APPROVE_VENDOR_INVOICE];
 const APPROVE = PERMISSION_KEY.APPROVE_VENDOR_INVOICE;

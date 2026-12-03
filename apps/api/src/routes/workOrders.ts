@@ -10,6 +10,7 @@ import { prisma } from "../lib/prisma";
 import { authenticate, requirePermission, type AuthenticatedRequest } from "../middleware/auth";
 import { send as sendNotification } from "../services/notifications/notificationService";
 import { asString } from "../lib/params";
+import { narrowSiteInclude } from "../lib/externalViews";
 
 export const workOrdersRouter = Router();
 workOrdersRouter.use(authenticate);
@@ -30,6 +31,10 @@ const include = {
   products: { include: { product: true } },
 };
 
+/** Non-managers (field and vendor engineers) get the customer's name only - no contact details, no order value. */
+const includeFor = (req: AuthenticatedRequest) =>
+  req.auth!.permissions.has(PERMISSION_KEY.MANAGE_WORK_ORDERS) ? include : { ...include, site: narrowSiteInclude };
+
 workOrdersRouter.get(
   "/",
   requirePermission(PERMISSION_KEY.MANAGE_WORK_ORDERS, PERMISSION_KEY.ACT_ASSIGNED_WORK_ORDERS),
@@ -40,7 +45,7 @@ workOrdersRouter.get(
 
     const workOrders = await prisma.workOrder.findMany({
       where,
-      include,
+      include: includeFor(req),
       orderBy: { createdAt: "desc" },
     });
     res.json(workOrders);
@@ -65,7 +70,7 @@ workOrdersRouter.get(
   requirePermission(PERMISSION_KEY.MANAGE_WORK_ORDERS, PERMISSION_KEY.ACT_ASSIGNED_WORK_ORDERS),
   async (req: AuthenticatedRequest, res) => {
     const id = asString(req.params.id);
-    const workOrder = await prisma.workOrder.findUnique({ where: { id }, include });
+    const workOrder = await prisma.workOrder.findUnique({ where: { id }, include: includeFor(req) });
     if (!workOrder) return res.status(404).json({ error: "Work order not found" });
 
     const canManage = req.auth!.permissions.has(PERMISSION_KEY.MANAGE_WORK_ORDERS);
@@ -167,7 +172,7 @@ workOrdersRouter.patch(
       }
     }
 
-    const workOrder = await prisma.workOrder.update({ where: { id }, data, include });
+    const workOrder = await prisma.workOrder.update({ where: { id }, data, include: includeFor(req) });
 
     if (canManage && typeof data.assignedToId === "string" && data.assignedToId !== existing.assignedToId) {
       await notifySafely({

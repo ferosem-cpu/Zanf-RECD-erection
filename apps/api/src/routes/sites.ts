@@ -20,6 +20,8 @@ import {
   STAGE_KEY,
 } from "@recd/shared";
 import { prisma } from "../lib/prisma";
+import { vendorSiteView, VENDOR_HIDDEN_ATTACHMENT_KINDS } from "../lib/externalViews";
+import { denyExternalAccounts } from "../middleware/denyExternalAccounts";
 import { findSiteForStageEvent, notifyStageEvent } from "../services/stageEvents";
 import { authenticate, requirePermission, type AuthenticatedRequest } from "../middleware/auth";
 import { send as sendNotification } from "../services/notifications/notificationService";
@@ -29,6 +31,13 @@ import { recordStageEvent } from "../services/siteStage";
 import { siteFinished, orderPayment } from "../services/siteArchive";
 
 export const sitesRouter = Router();
+
+/** For routes that only load a child row: a vendor account may write only on its own vendor's sites. */
+async function vendorOwnsSite(req: AuthenticatedRequest, siteId: string): Promise<boolean> {
+  if (!req.auth!.vendorId) return true;
+  const site = await prisma.site.findUnique({ where: { id: siteId }, select: { vendorId: true } });
+  return site?.vendorId === req.auth!.vendorId;
+}
 sitesRouter.use(authenticate);
 
 sitesRouter.get("/", requirePermission(PERMISSION_KEY.VIEW_SITE_STATUS), async (req: AuthenticatedRequest, res) => {
@@ -56,20 +65,25 @@ sitesRouter.get("/", requirePermission(PERMISSION_KEY.VIEW_SITE_STATUS), async (
   // Order value is a commercially-sensitive field - a customer's own site record should never
   // expose it (Prisma's `include` returns every scalar field of the related Order by default,
   // so this has to be stripped explicitly rather than relying on the include shape).
-  const payload = req.auth!.customerId
-    ? sites.map((site) => ({ ...site, order: site.order ? { ...site.order, value: null } : site.order }))
-    : sites;
+  // A vendor gets the narrowed view (no order value, no customer details) - see lib/externalViews.ts.
+  const payload = req.auth!.vendorId
+    ? sites.map(vendorSiteView)
+    : req.auth!.customerId
+      ? sites.map((site) => ({ ...site, order: site.order ? { ...site.order, value: null } : site.order }))
+      : sites;
   res.json(payload);
 });
 
 /** Customer Portal files (PO, site photos, formality documents, priority documents) for staff. Literal route, before /:id. */
 sitesRouter.get("/portal-attachments/:attId/content", requirePermission(PERMISSION_KEY.VIEW_SITE_STATUS), async (req: AuthenticatedRequest, res) => {
   if (req.auth!.customerId) return res.status(403).json({ error: "Forbidden" });
-  const a = await prisma.portalAttachment.findUnique({ where: { id: asString(req.params.attId) }, select: { storagePath: true, mimeType: true, siteId: true, orderId: true, fileName: true } });
+  const a = await prisma.portalAttachment.findUnique({ where: { id: asString(req.params.attId) }, select: { storagePath: true, mimeType: true, siteId: true, orderId: true, fileName: true, kind: true } });
   if (!a) return res.status(404).json({ error: "Not found" });
   if (req.auth!.vendorId) {
     const site = a.siteId ? await prisma.site.findUnique({ where: { id: a.siteId }, select: { vendorId: true } }) : null;
-    if (!site || site.vendorId !== req.auth!.vendorId) return res.status(403).json({ error: "Forbidden" });
+    if (!site || site.vendorId !== req.auth!.vendorId || VENDOR_HIDDEN_ATTACHMENT_KINDS.includes(a.kind)) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
   }
   res.setHeader("Content-Type", a.mimeType);
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -90,7 +104,7 @@ sitesRouter.get("/:id/portal-attachments", requirePermission(PERMISSION_KEY.VIEW
     select: { id: true, kind: true, documentTypeKey: true, fileName: true, mimeType: true, sizeBytes: true, createdAt: true },
     orderBy: { createdAt: "asc" },
   });
-  res.json({ items });
+  res.json({ items: req.auth!.vendorId ? items.filter((i) => !VENDOR_HIDDEN_ATTACHMENT_KINDS.includes(i.kind)) : items });
 });
 
 /** Staff edit of installation priority (any role that can change site status or manage orders). */
@@ -138,7 +152,11 @@ sitesRouter.get("/:id", requirePermission(PERMISSION_KEY.VIEW_SITE_STATUS), asyn
 
   // See the matching note in GET "/" - strip the commercially-sensitive order value before
   // it ever reaches a customer-authenticated request.
-  const payload = req.auth!.customerId ? { ...detail, order: { ...detail.order, value: null } } : detail;
+  const payload = req.auth!.vendorId
+    ? vendorSiteView(detail)
+    : req.auth!.customerId
+      ? { ...detail, order: { ...detail.order, value: null } }
+      : detail;
   // Archive panel: finished flag for everyone on staff; payment state only for finance roles.
   const perms = req.auth!.permissions;
   const seesFinance = perms.has(PERMISSION_KEY.MANAGE_INVOICES) || perms.has(PERMISSION_KEY.VIEW_FINANCE_DASHBOARD);
@@ -419,6 +437,7 @@ sitesRouter.post("/:id/contacts", requirePermission(PERMISSION_KEY.CHANGE_SITE_S
   const siteId = asString(req.params.id);
   const site = await prisma.site.findUnique({ where: { id: siteId } });
   if (!site) return res.status(404).json({ error: "Site not found" });
+  if (req.auth!.vendorId && site.vendorId !== req.auth!.vendorId) return res.status(403).json({ error: "Forbidden" });
 
   const contact = await prisma.siteContact.create({ data: { siteId, ...parsed.data } });
   res.status(201).json(contact);
@@ -434,6 +453,8 @@ sitesRouter.patch(
     const contact = await prisma.siteContact.findUnique({ where: { id: asString(req.params.contactId) } });
     if (!contact || contact.siteId !== req.params.id) return res.status(404).json({ error: "Contact not found" });
 
+    if (!(await vendorOwnsSite(req, contact.siteId))) return res.status(403).json({ error: "Forbidden" });
+
     const updated = await prisma.siteContact.update({ where: { id: contact.id }, data: parsed.data });
     res.json(updated);
   },
@@ -445,6 +466,8 @@ sitesRouter.delete(
   async (req: AuthenticatedRequest, res) => {
     const contact = await prisma.siteContact.findUnique({ where: { id: asString(req.params.contactId) } });
     if (!contact || contact.siteId !== req.params.id) return res.status(404).json({ error: "Contact not found" });
+
+    if (!(await vendorOwnsSite(req, contact.siteId))) return res.status(403).json({ error: "Forbidden" });
 
     await prisma.siteContact.delete({ where: { id: contact.id } });
     res.status(204).send();
@@ -470,6 +493,7 @@ sitesRouter.put(
     const siteId = asString(req.params.id);
     const site = await prisma.site.findUnique({ where: { id: siteId } });
     if (!site) return res.status(404).json({ error: "Site not found" });
+    if (req.auth!.vendorId && site.vendorId !== req.auth!.vendorId) return res.status(403).json({ error: "Forbidden" });
 
     await prisma.$transaction(
       parsed.data.requirements.map((r) =>
@@ -513,6 +537,7 @@ sitesRouter.put("/:id/recd-delivery", requirePermission(PERMISSION_KEY.CHANGE_SI
   const siteId = asString(req.params.id);
   const site = await prisma.site.findUnique({ where: { id: siteId } });
   if (!site) return res.status(404).json({ error: "Site not found" });
+  if (req.auth!.vendorId && site.vendorId !== req.auth!.vendorId) return res.status(403).json({ error: "Forbidden" });
 
   const data = {
     productId: parsed.data.productId ?? undefined,
@@ -551,6 +576,7 @@ sitesRouter.post(
     const siteId = asString(req.params.id);
     const site = await prisma.site.findUnique({ where: { id: siteId }, include: { order: { include: { customer: true } } } });
     if (!site) return res.status(404).json({ error: "Site not found" });
+    if (req.auth!.vendorId && site.vendorId !== req.auth!.vendorId) return res.status(403).json({ error: "Forbidden" });
 
     let parentFolderId: string;
     try {
@@ -601,6 +627,8 @@ sitesRouter.put("/:id/location", requirePermission(PERMISSION_KEY.MANAGE_ORDERS)
 sitesRouter.get(
   "/:id/costs",
   requirePermission(PERMISSION_KEY.VIEW_SITE_STATUS, PERMISSION_KEY.MANAGE_PURCHASE_ORDERS, PERMISSION_KEY.VIEW_FINANCE_DASHBOARD),
+  // Costs are other suppliers' bills, expenses and POs: staff only.
+  denyExternalAccounts,
   async (req: AuthenticatedRequest, res) => {
     const siteId = asString(req.params.id);
     const site = await prisma.site.findUnique({ where: { id: siteId } });
