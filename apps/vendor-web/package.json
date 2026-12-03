@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start -p 6012",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test test/api.test.ts test/csp.test.ts test/voiceStatus.test.ts test/jobs.test.ts test/images.test.ts test/deadline.test.ts test/quoteForm.test.ts test/notifications.test.ts"
+    "test": "node --import tsx --test test/api.test.ts test/csp.test.ts test/voiceStatus.test.ts test/jobs.test.ts test/images.test.ts test/deadline.test.ts test/quoteForm.test.ts test/notifications.test.ts test/waLogin.test.ts"
   },
   "dependencies": {
     "@recd/shared": "*",

@@ -309,6 +309,11 @@ Contract, scope rules, SQL and deploy order: `docs/VENDOR_PORTAL.md`. Apply
 `docs/sql/2026-12-03-vendor-portal-apply.sql` BEFORE deploying the API from it. Build and test now also include
 `apps/vendor-web` (run its build before its `tsc`).
 
+**Vendor WhatsApp sign-in code** (branch `feat/vendor-whatsapp-login`, built 3 Dec 2026, NOT merged or deployed): no
+schema change, no new service, OCI bridge unchanged. Off until `VENDOR_WHATSAPP_ENABLED` / `VENDOR_WHATSAPP_ALLOWLIST`
+is set on zan-app-api (set before building: env changes reach only new deployments). Deploy API, then vendor-web and
+admin-web. Contract: `docs/VENDOR_PORTAL.md`.
+
 ## 8. Open / minor items (still open)
 0. SECURITY (found while building the vendor portal, pre-existing): staff and customer responses that embed User
    rows (`GET /sites`, `GET /sites/:id`: assignedEngineer, stage-event createdBy, photo uploadedBy; order and other

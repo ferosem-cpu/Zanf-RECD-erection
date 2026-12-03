@@ -16,6 +16,9 @@ export interface TokenStore {
   removeItem(key: string): void;
 }
 
+/** How a WhatsApp sign-in names the account: the registered mobile, or the account's e-mail. */
+export type WaIdent = { phone: string } | { email: string };
+
 export interface ClientDeps {
   baseUrl: string;
   fetch: typeof fetch;
@@ -104,6 +107,11 @@ export function createClient(deps: ClientDeps) {
     requestCode: (email: string) => api<{ ok: boolean }>("/auth/email-otp/request", { method: "POST", body: { email } }),
     async signInWithCode(email: string, code: string) {
       const res = await api<{ token: string }>("/auth/email-otp/verify", { method: "POST", body: { email, code } });
+      await adoptSession(res.token);
+    },
+    requestWhatsappCode: (ident: WaIdent) => api<{ ok: boolean }>("/auth/wa-otp/request", { method: "POST", body: ident }),
+    async signInWithWhatsappCode(ident: WaIdent, code: string) {
+      const res = await api<{ token: string }>("/auth/wa-otp/verify", { method: "POST", body: { ...ident, code } });
       await adoptSession(res.token);
     },
     async signInWithPassword(email: string, password: string) {
