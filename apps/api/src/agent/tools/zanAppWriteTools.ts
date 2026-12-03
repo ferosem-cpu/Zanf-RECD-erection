@@ -986,7 +986,7 @@ const createVendorInvoiceTool: AgentTool = {
     required: ["lineItems", "billNumber"],
   },
   handler: async (input, auth) => {
-    if (!auth.permissions.has(PERMISSION_KEY.RECORD_VENDOR_INVOICE)) return forbidden("vendor invoices");
+    if (auth.vendorId || !auth.permissions.has(PERMISSION_KEY.RECORD_VENDOR_INVOICE)) return forbidden("vendor invoices");
     if (!auth.conversationId) return { error: "No active conversation - cannot propose a write action here." };
 
     const supplierId = input.supplierId ? String(input.supplierId) : null;

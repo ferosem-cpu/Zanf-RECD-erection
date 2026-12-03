@@ -304,7 +304,16 @@ Fallback: `npx vercel deploy --prod` from the repo root (remote build).
 - All business dates in IST (`isoDateIST` in agent output). Rupees in lakh/crore grouping
   (`agent/formatInr.ts`).
 
+## 7a. Vendor portal (branch `feat/vendor-portal`, built 3 Dec 2026, NOT merged or deployed)
+Contract, scope rules, SQL and deploy order: `docs/VENDOR_PORTAL.md`. Apply
+`docs/sql/2026-12-03-vendor-portal-apply.sql` BEFORE deploying the API from it. Build and test now also include
+`apps/vendor-web` (run its build before its `tsc`).
+
 ## 8. Open / minor items (still open)
+0. SECURITY (found while building the vendor portal, pre-existing): staff and customer responses that embed User
+   rows (`GET /sites`, `GET /sites/:id`: assignedEngineer, stage-event createdBy, photo uploadedBy; order and other
+   includes may too) carry `passwordHash`, e-mail and phone. Vendor responses are narrowed; the rest is not. Fix with
+   a global Prisma `omit` of `passwordHash` (login paths override it).
 1. After a page reload, the first "+ New" can hang: the old thread stays on screen and the input says
    "Starting new chat - your message will send...", nothing sends; a second "+ New" works. (Fix 14
    retest, not yet fixed.)
