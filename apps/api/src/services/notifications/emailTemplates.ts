@@ -14,6 +14,65 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+/** Dates in notices are shown in India time; the server clock decides every deadline. */
+function istDateTime(value: unknown, withTime = true): string {
+  const date = value ? new Date(String(value)) : null;
+  if (!date || Number.isNaN(date.getTime())) return "";
+  const text = date.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric",
+    ...(withTime ? { hour: "numeric", minute: "2-digit" } : {}),
+  });
+  return withTime ? text + " IST" : text;
+}
+
+/** A short notice: a heading line plus detail lines, escaped once here. */
+function notice(subject: string, heading: string, lines: (string | null)[]): RenderedEmail {
+  const detail = lines.filter((l): l is string => !!l);
+  return {
+    subject: `${BRAND} — ${subject}`,
+    text: [heading, ...detail].join("\n"),
+    html: wrap(`<p>${escapeHtml(heading)}</p>` + detail.map((l) => `<p style="margin: 4px 0; color: #374151;">${escapeHtml(l)}</p>`).join("")),
+  };
+}
+
+/** Vendor portal notices (plan section 8). Only the listed payload fields are ever shown. */
+function renderVendorEmail(templateKey: string, data: Record<string, unknown>): RenderedEmail | null {
+  const s = (key: string) => String(data[key] ?? "");
+  const words = (key: string) => s(key).replace(/_/g, " ");
+  const portal = "Sign in to the vendor portal for details.";
+  switch (templateKey) {
+    case "vendor_job_assigned":
+      return notice(`new job ${s("workOrderNumber")}`, "You have a new job.", [
+        `${s("workOrderNumber")}: ${s("title")}`,
+        s("siteName") ? `Site: ${s("siteName")}` : null,
+        data.dueDate ? `Due: ${istDateTime(data.dueDate, false)}` : null,
+        portal,
+      ]);
+    case "vendor_job_updated":
+      return notice(`job ${s("workOrderNumber")} changed`, "One of your jobs has changed.", [`${s("workOrderNumber")}: ${s("title")}`, portal]);
+    case "vendor_rfq_invited":
+      return notice(`request for quote ${s("rfqNumber")}`, "You are invited to quote.", [
+        `${s("rfqNumber")}: ${s("title")}`,
+        data.dueAt ? `Quote by: ${istDateTime(data.dueAt)}` : null,
+        portal,
+      ]);
+    case "vendor_rfq_changed":
+      return notice(`request for quote ${s("rfqNumber")} ${words("change")}`, `Request for quote ${s("rfqNumber")} was ${words("change")}.`, [portal]);
+    case "vendor_rfq_result":
+      return notice(
+        `request for quote ${s("rfqNumber")}`,
+        s("result") === "awarded" ? `Request for quote ${s("rfqNumber")} has been awarded to you.` : `Request for quote ${s("rfqNumber")} was not awarded to you.`,
+        [portal],
+      );
+    case "staff_quote_received":
+      return notice(`quote received for ${s("rfqNumber")}`, `${s("vendorName")} sent a quote (revision ${s("revision")}).`, ["Open RFQs in the app to compare."]);
+    case "staff_vendor_job_status":
+      return notice(`job ${s("workOrderNumber")}: ${words("status")}`, `${s("vendorName")} moved ${s("workOrderNumber")} to ${words("status")}.`, []);
+    default:
+      return null;
+  }
+}
+
 /**
  * Renders subject/text/html for a notification templateKey. Bespoke copy for the templates
  * users actually read closely (OTP sign-in, site stage updates, vendor site assignment).
@@ -136,6 +195,9 @@ export function renderEmail(templateKey: string, data: Record<string, unknown>):
       `),
     };
   }
+
+  const vendorMail = renderVendorEmail(templateKey, data);
+  if (vendorMail) return vendorMail;
 
   const label = templateKey.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
   const rows = Object.entries(data)

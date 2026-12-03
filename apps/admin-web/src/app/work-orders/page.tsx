@@ -5,6 +5,9 @@ import { api } from "@/lib/apiClient";
 import { useAuth } from "@/components/AuthContext";
 import { WORK_ORDER_STATUS } from "@recd/shared";
 import { DataTable } from "@/components/DataTable";
+import { emptyVendorJob, VendorJobFields, type VendorOption } from "@/components/VendorJobFields";
+import { VendorJobTimeline } from "@/components/VendorJobTimeline";
+import { assigneesFor, dueDateToIso, formatDueDate, isoToDateInput } from "@/lib/vendorJobs";
 
 interface ProductRef {
   id: string;
@@ -24,6 +27,10 @@ interface WorkOrderRow {
   completionPhotoUrl: string | null;
   site: { address: string | null; companyName: string | null; order: { customer: { name: string } } };
   assignedTo: { id: string; name: string } | null;
+  // Returned to work-order managers only.
+  vendor?: { id: string; name: string } | null;
+  dueDate?: string | null;
+  vendorNotes?: string | null;
   createdBy: { id: string; name: string };
   products: { product: ProductRef }[];
 }
@@ -31,6 +38,7 @@ interface WorkOrderRow {
 interface Assignee {
   id: string;
   name: string;
+  vendorId: string | null;
   role: { name: string };
 }
 
@@ -97,6 +105,9 @@ export default function WorkOrdersPage() {
     assignedToId: "",
   });
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
+  const [vendors, setVendors] = useState<VendorOption[]>([]);
+  const [vendorJob, setVendorJob] = useState(emptyVendorJob);
+  const [editVendorJob, setEditVendorJob] = useState(emptyVendorJob);
 
   // Edit/status modal (managers + assignees)
   const [editing, setEditing] = useState<WorkOrderRow | null>(null);
@@ -109,6 +120,7 @@ export default function WorkOrdersPage() {
     api<WorkOrderRow[]>("/work-orders").then(setWorkOrders).catch((err) => setError(err instanceof Error ? err.message : "Failed to load work orders"));
     if (canManage) {
       api<Assignee[]>("/work-orders/assignees").then(setAssignees).catch(() => {});
+      api<VendorOption[]>("/work-orders/vendors").then(setVendors).catch(() => {});
       api<SiteOption[]>("/sites").then(setSites).catch(() => {});
       api<string[]>("/meta/work-order-task-types").then(setTaskTypes).catch(() => {});
     }
@@ -134,11 +146,15 @@ export default function WorkOrdersPage() {
           scheduledDate: form.scheduledDate ? new Date(form.scheduledDate).toISOString() : undefined,
           assignedToId: form.assignedToId || undefined,
           productIds: selectedProductIds,
+          vendorId: vendorJob.vendorId || undefined,
+          dueDate: dueDateToIso(vendorJob.dueDate) ?? undefined,
+          vendorNotes: vendorJob.vendorId ? vendorJob.vendorNotes || undefined : undefined,
         }),
       });
       setOpen(false);
       setForm((f) => ({ ...f, title: "", instructions: "", assignedToId: "" }));
       setSelectedProductIds([]);
+      setVendorJob(emptyVendorJob);
       load();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Failed to create work order");
@@ -151,6 +167,7 @@ export default function WorkOrdersPage() {
     setEditing(w);
     setEditError(null);
     setCompletionPhoto(null);
+    setEditVendorJob({ vendorId: w.vendor?.id ?? "", dueDate: isoToDateInput(w.dueDate), vendorNotes: w.vendorNotes ?? "" });
     setEditForm({
       status: w.status,
       assignedToId: w.assignedTo?.id ?? "",
@@ -165,7 +182,14 @@ export default function WorkOrdersPage() {
     setEditError(null);
     try {
       const body: Record<string, unknown> = { status: editForm.status };
-      if (canManage) body.assignedToId = editForm.assignedToId || null;
+      if (canManage) {
+        // Send only what changed, so saving a status never re-assigns or re-notifies anyone.
+        if (editForm.assignedToId !== (editing.assignedTo?.id ?? "")) body.assignedToId = editForm.assignedToId || null;
+        if (editVendorJob.vendorId !== (editing.vendor?.id ?? "")) body.vendorId = editVendorJob.vendorId || null;
+        if (editVendorJob.dueDate !== isoToDateInput(editing.dueDate)) body.dueDate = dueDateToIso(editVendorJob.dueDate);
+        if (editVendorJob.vendorNotes !== (editing.vendorNotes ?? "")) body.vendorNotes = editVendorJob.vendorNotes || null;
+      }
+      if (editForm.status === editing.status) delete body.status;
       if (editForm.status === "completed") {
         body.completionNotes = editForm.completionNotes || undefined;
         if (completionPhoto) body.completionPhotoUrl = completionPhoto;
@@ -228,6 +252,12 @@ export default function WorkOrdersPage() {
           { key: "type", label: "Type", accessor: (w) => pretty(w.taskType) },
           { key: "status", label: "Status", accessor: (w) => pretty(w.status), render: (w) => <span className={statusBadge(w.status)}>{pretty(w.status)}</span> },
           { key: "assignedTo", label: "Assigned to", accessor: (w) => w.assignedTo?.name ?? "Unassigned" },
+          ...(canManage
+            ? [
+                { key: "vendor", label: "Vendor", accessor: (w: WorkOrderRow) => w.vendor?.name ?? "None" },
+                { key: "dueDate", label: "Due", accessor: (w: WorkOrderRow) => formatDueDate(w.dueDate) },
+              ]
+            : []),
           {
             key: "action",
             label: "Action",
@@ -264,6 +294,9 @@ export default function WorkOrdersPage() {
                     {w.site.companyName || w.site.address ? ` — ${w.site.companyName ?? w.site.address}` : ""} · {pretty(w.taskType)}
                   </p>
                   <p className="text-xs text-gray-500 mt-1">Assigned: {w.assignedTo?.name ?? "Unassigned"}</p>
+                  {w.vendor && (
+                    <p className="text-xs text-gray-500">Vendor: {w.vendor.name}{w.dueDate ? ` · due ${formatDueDate(w.dueDate)}` : ""}</p>
+                  )}
                   <button
                     onClick={() => openEditor(w)}
                     className="mt-3 w-full rounded-lg border border-gray-300 px-3 py-2 text-xs font-semibold hover:bg-gray-50"
@@ -368,11 +401,20 @@ export default function WorkOrdersPage() {
                 <textarea rows={3} className="field w-full" value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} />
               </div>
 
+              <VendorJobFields
+                value={vendorJob}
+                vendors={vendors}
+                onChange={(v) => {
+                  if (v.vendorId !== vendorJob.vendorId) setForm((f) => ({ ...f, assignedToId: "" }));
+                  setVendorJob(v);
+                }}
+              />
+
               <div>
                 <label className="block text-xs font-medium text-gray-500 mb-1">Assign to</label>
                 <select className="field w-full" value={form.assignedToId} onChange={(e) => setForm({ ...form, assignedToId: e.target.value })}>
-                  <option value="">Unassigned (save as draft)</option>
-                  {assignees.map((a) => (
+                  <option value="">{vendorJob.vendorId ? "Anyone at the vendor" : "Unassigned (save as draft)"}</option>
+                  {assigneesFor(assignees, vendorJob.vendorId).map((a) => (
                     <option key={a.id} value={a.id}>{a.name} ({a.role.name})</option>
                   ))}
                 </select>
@@ -404,7 +446,19 @@ export default function WorkOrdersPage() {
               <p className="mb-4 rounded-lg bg-gray-50 p-3 text-sm text-gray-700 border border-gray-100">{editing.instructions}</p>
             )}
 
+            {canManage && <VendorJobTimeline workOrderId={editing.id} />}
+
             <form onSubmit={saveEdit} className="space-y-4">
+              {canManage && (
+                <VendorJobFields
+                  value={editVendorJob}
+                  vendors={vendors}
+                  onChange={(v) => {
+                    if (v.vendorId !== editVendorJob.vendorId) setEditForm((f) => ({ ...f, assignedToId: "" }));
+                    setEditVendorJob(v);
+                  }}
+                />
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-gray-500 mb-1">Status</label>
@@ -418,8 +472,8 @@ export default function WorkOrdersPage() {
                   <div>
                     <label className="block text-xs font-medium text-gray-500 mb-1">Assign to</label>
                     <select className="field w-full" value={editForm.assignedToId} onChange={(e) => setEditForm({ ...editForm, assignedToId: e.target.value })}>
-                      <option value="">Unassigned</option>
-                      {assignees.map((a) => (
+                      <option value="">{editVendorJob.vendorId ? "Anyone at the vendor" : "Unassigned"}</option>
+                      {assigneesFor(assignees, editVendorJob.vendorId).map((a) => (
                         <option key={a.id} value={a.id}>{a.name} ({a.role.name})</option>
                       ))}
                     </select>

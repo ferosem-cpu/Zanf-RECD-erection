@@ -199,6 +199,10 @@ export const createWorkOrderSchema = z.object({
   scheduledDate: z.string().datetime().optional(),
   assignedToId: z.string().optional(),
   productIds: z.array(z.string()).optional(),
+  /** Vendor portal: give the job to an approved vendor (work-order managers only). */
+  vendorId: z.string().min(1).optional(),
+  dueDate: z.string().datetime().optional(),
+  vendorNotes: z.string().max(4000).optional(),
 });
 
 export const updateWorkOrderSchema = z.object({
@@ -209,6 +213,9 @@ export const updateWorkOrderSchema = z.object({
   scheduledDate: z.string().datetime().nullable().optional(),
   /** Only work-order managers may (re)assign; field engineers cannot. */
   assignedToId: z.string().nullable().optional(),
+  vendorId: z.string().min(1).nullable().optional(),
+  dueDate: z.string().datetime().nullable().optional(),
+  vendorNotes: z.string().max(4000).nullable().optional(),
   completionNotes: z.string().optional(),
   completionPhotoUrl: z.string().url().optional(),
 });
