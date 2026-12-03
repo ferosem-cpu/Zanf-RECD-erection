@@ -45,15 +45,36 @@ body {
   border-radius: 0.5rem;
   box-shadow: 0 1px 2px rgba(0,0,0,.08);
 }
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background-color: var(--theme-primary-hover);
   box-shadow: 0 2px 6px rgba(0,0,0,.12);
   transform: translateY(-0.5px);
 }
+/* Disabled is a solid grey with readable text, whatever the theme colour: a faded theme colour looked broken. */
 .btn-primary:disabled {
-  opacity: 0.5;
+  opacity: 1;
+  background-color: #E5E7EB;
+  color: #4B5563;
+  cursor: not-allowed;
   transform: none;
   box-shadow: none;
+}
+
+.btn-secondary {
+  background-color: #fff;
+  color: #374151;
+  border: 1px solid #9CA3AF;
+  border-radius: 0.5rem;
+  font-weight: 500;
+}
+.btn-secondary:hover:not(:disabled) {
+  background-color: #F3F4F6;
+}
+.btn-secondary:disabled {
+  background-color: #F3F4F6;
+  color: #6B7280;
+  border-color: #D1D5DB;
+  cursor: not-allowed;
 }
 
 /* ── Sidebar ──────────────────────────────────────────────────────────── */

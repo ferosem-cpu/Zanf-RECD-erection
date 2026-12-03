@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/apiClient";
-import { accessLabel, locationOptions, normaliseMobile, addUserHint, assignableSites, assignHint, shortAddress, fullAddress, type LocationRow, type CustomerSiteRow } from "@/lib/customerLocations";
+import { accessLabel, locationOptions, normaliseMobile, addUserHint, assignableSites, assignHint, addLocationHint, assignReady, movingSites, unassignable, unassignHint, shortAddress, fullAddress, type LocationRow, type CustomerSiteRow } from "@/lib/customerLocations";
 
 interface Contact { id: string; name: string; email: string | null; phone: string | null; isActive: boolean; customerLocationId: string | null }
 
@@ -24,7 +24,13 @@ export function CustomerPortalAccess({ customerId, canManage }: { customerId: st
 
   const userHint = addUserHint(nu);
   const visibleSites = assignableSites(sites, showAll, siteSearch);
-  const assignMsg = assignHint(target, picked.length);
+  const locHint = addLocationHint(newLoc, locations);
+  const activeCount = locations.filter((l) => l.active).length;
+  // A location deactivated after it was chosen drops out of the dropdown, so it must not stay chosen.
+  const targetLoc = locations.find((l) => l.id === target && l.active);
+  const assignMsg = assignHint(targetLoc?.id ?? "", picked.length, activeCount);
+  const unassignIds = unassignable(sites, picked);
+  const unassignMsg = unassignHint(sites, picked, showAll);
   const load = useCallback(async () => {
     try {
       const [l, c, s] = await Promise.all([api<LocationRow[]>("/customers/" + customerId + "/locations"), api<Contact[]>("/customers/" + customerId + "/contacts"), api<CustomerSiteRow[]>("/customers/" + customerId + "/sites")]);
@@ -38,12 +44,31 @@ export function CustomerPortalAccess({ customerId, canManage }: { customerId: st
     try { await fn(); await load(); } catch (e) { setErr(e instanceof Error ? e.message : "Something went wrong"); } finally { setBusy(false); }
   }
   const put = (url: string, body: unknown) => api(url, { method: "PUT", body: JSON.stringify(body) });
+  const plural = (n: number) => n + " site" + (n === 1 ? "" : "s");
+
+  function assign() {
+    if (!targetLoc) return;
+    const moving = movingSites(sites, picked, targetLoc.id);
+    if (moving.length) {
+      const from = [...new Set(moving.map((s) => locations.find((l) => l.id === s.customerLocationId)?.name ?? "another location"))].join(", ");
+      if (!window.confirm(plural(moving.length) + " of those selected already " + (moving.length === 1 ? "belongs" : "belong") + " to another location (" + from + "). Move to " + targetLoc.name + "?")) return;
+    }
+    setNote(null);
+    void run(async () => { const r = await put("/customers/" + customerId + "/locations/" + targetLoc.id + "/sites", { siteIds: picked }) as { assigned: number; location: string }; setNote(plural(r.assigned) + " assigned to " + r.location + "."); setPicked([]); });
+  }
+
+  function unassign() {
+    if (!window.confirm("Remove the location from " + plural(unassignIds.length) + "? Only customer admins will see " + (unassignIds.length === 1 ? "it" : "them") + " until assigned again.")) return;
+    setNote(null);
+    void run(async () => { const r = await put("/customers/" + customerId + "/sites/unassign", { siteIds: unassignIds }) as { unassigned: number }; setNote(plural(r.unassigned) + " no longer " + (r.unassigned === 1 ? "has" : "have") + " a location."); setPicked([]); });
+  }
 
   return (
     <section className="card p-5 space-y-5" data-testid="customer-portal-access">
       <div>
         <h2 className="text-sm font-semibold">Customer Portal access</h2>
         <p className="text-xs text-gray-500">A portal user with no location is a customer admin and sees every site of this customer. A user with a location sees only that location&apos;s sites, orders and complaints.</p>
+        {!canManage && <p className="mt-1 text-xs text-gray-600" data-testid="portal-access-view-only">View only: managing portal access needs the &quot;Create / manage orders&quot; permission (Super Admin, Owner / Admin, Management, Sales).</p>}
       </div>
       {err && <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{err}</div>}
 
@@ -66,16 +91,16 @@ export function CustomerPortalAccess({ customerId, canManage }: { customerId: st
             </li>))}
         </ul>
         {canManage && (
-          <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); if (!newLoc.trim()) return; void run(async () => { await api("/customers/" + customerId + "/locations", { method: "POST", body: JSON.stringify({ name: newLoc.trim() }) }); setNewLoc(""); }); }}>
-            <input className="input flex-1" placeholder="New location name, e.g. Bangalore" value={newLoc} maxLength={80} onChange={(e) => setNewLoc(e.target.value)} aria-label="New location name" />
-            <button className="btn-primary" disabled={busy || !newLoc.trim()}>Add location</button>
-            {!newLoc.trim() && <span className="self-center text-xs text-gray-500">Type a location name to enable this button.</span>}
+          <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (locHint) return; void run(async () => { await api("/customers/" + customerId + "/locations", { method: "POST", body: JSON.stringify({ name: newLoc.trim() }) }); setNewLoc(""); }); }}>
+            <input className="input flex-1" placeholder="New location name, e.g. Bangalore" value={newLoc} maxLength={80} onChange={(e) => setNewLoc(e.target.value)} aria-label="New location name" aria-describedby="add-location-hint" />
+            <button className="btn-primary px-4 py-2 text-sm" disabled={busy || !!locHint}>Add location</button>
+            <p id="add-location-hint" className={"w-full text-xs " + (locHint ? "text-gray-600" : "text-green-700")}>{locHint || "Ready: add " + newLoc.trim() + "."}</p>
           </form>)}
       </div>
 
       <div className="space-y-2" data-testid="assign-sites">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-gray-500">Assign sites to a location</h3>
-        <p className="text-xs text-gray-500">Existing sites with no location are visible to customer admins only. Tick the sites that belong to a location, pick it and press Assign.</p>
+        <p className="text-xs text-gray-500">Existing sites with no location are visible to customer admins only. Tick the sites that belong to a location, pick it and press Assign. To take a location off sites, show sites that already have one, tick them and press Remove location.</p>
         {note && <p className="text-xs text-green-700" role="status">{note}</p>}
         <div className="flex flex-wrap items-center gap-2">
           <input className="input !py-1 text-xs w-48" placeholder="Search site, address or order" value={siteSearch} onChange={(e) => setSiteSearch(e.target.value)} aria-label="Search sites by name, address, order or product" />
@@ -95,14 +120,16 @@ export function CustomerPortalAccess({ customerId, canManage }: { customerId: st
         {canManage && (
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className="text-xs font-medium text-[var(--theme-accent)]" onClick={() => setPicked([...new Set([...picked, ...visibleSites.map((s) => s.id)])])}>Select all shown</button>
+            {picked.length > 0 && <button type="button" className="text-xs font-medium text-gray-600" onClick={() => setPicked([])}>Clear selection ({picked.length})</button>}
             <label className="text-xs text-gray-500" htmlFor="assign-target">Location</label>
-            <select id="assign-target" className="input !py-1 text-xs" value={target} onChange={(e) => setTarget(e.target.value)}>
+            <select id="assign-target" className="input !py-1 text-xs" value={targetLoc?.id ?? ""} onChange={(e) => setTarget(e.target.value)}>
               <option value="">Choose location</option>
               {locationOptions(locations).filter((l) => l.active).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
             </select>
-            <button type="button" className="btn-primary" disabled={busy || !!assignMsg}
-              onClick={() => void run(async () => { const r = await put("/customers/" + customerId + "/locations/" + target + "/sites", { siteIds: picked }) as { assigned: number; location: string }; setNote(r.assigned + " site" + (r.assigned === 1 ? "" : "s") + " assigned to " + r.location + "."); setPicked([]); })}>Assign {picked.length || ""} selected</button>
-            {assignMsg && <span className="text-xs text-gray-500">{assignMsg}</span>}
+            <button type="button" className="btn-primary px-4 py-2 text-sm" disabled={busy || !!assignMsg} aria-describedby="assign-hint" onClick={assign}>Assign {picked.length || ""} selected</button>
+            <button type="button" className="btn-secondary px-4 py-2 text-sm" disabled={busy || !!unassignMsg} aria-describedby="unassign-hint" onClick={unassign}>Remove location from {unassignIds.length || ""} selected</button>
+            <p id="assign-hint" className={"w-full text-xs " + (assignMsg ? "text-gray-600" : "text-green-700")}>{assignMsg || assignReady(targetLoc!.name, picked.length)}</p>
+            <p id="unassign-hint" className={"w-full text-xs " + (unassignMsg ? "text-gray-600" : "text-green-700")}>{unassignMsg || "Ready: remove the location from " + plural(unassignIds.length) + "."}</p>
           </div>)}
       </div>
 
@@ -157,8 +184,8 @@ export function CustomerPortalAccess({ customerId, canManage }: { customerId: st
                 {locationOptions(locations).map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
               </select>
             </label>
-            <button className="btn-primary sm:col-span-2" disabled={busy || !!userHint}>Add portal user</button>
-            {userHint && <p className="text-xs text-gray-500 sm:col-span-2">{userHint}</p>}
+            <button className="btn-primary px-4 py-2 text-sm sm:col-span-2" disabled={busy || !!userHint} aria-describedby="add-user-hint">Add portal user</button>
+            <p id="add-user-hint" className={"text-xs sm:col-span-2 " + (userHint ? "text-gray-600" : "text-green-700")}>{userHint || "Ready: add " + nu.name.trim() + " as a portal user."}</p>
           </form>)}
       </div>
     </section>

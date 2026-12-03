@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addUserHint, normaliseMobile, accessLabel, locationName, locationOptions, assignableSites, assignHint, shortAddress, fullAddress, type LocationRow } from "../src/lib/customerLocations";
+import { addUserHint, normaliseMobile, accessLabel, locationName, locationOptions, assignableSites, assignHint, addLocationHint, assignReady, movingSites, unassignable, unassignHint, shortAddress, fullAddress, type LocationRow } from "../src/lib/customerLocations";
 
 const locs: LocationRow[] = [
   { id: "b", name: "Bangalore", active: true }, { id: "m", name: "Mangalore", active: true }, { id: "y", name: "Mysore", active: false },
@@ -57,4 +57,41 @@ test("assign-sites: address shown short (city first), full in tooltip; search ma
   assert.deepEqual(assignableSites([a, b], false, "hubballi").map((x) => x.id), ["2"]);
   assert.deepEqual(assignableSites([a, b], false, "recd-500").map((x) => x.id), ["1"]);
   assert.deepEqual(assignableSites([a, b], false, "bpcl").map((x) => x.id), ["1", "2"]);
+});
+
+test("add-location hint: empty, spaces, duplicate in any case (deactivated too), too long; ready = empty string", () => {
+  for (const blank of ["", "   "]) assert.equal(addLocationHint(blank, locs), "Type a location name to enable Add location.");
+  assert.equal(addLocationHint(" bangalore ", locs), "Bangalore already exists for this customer.");
+  assert.equal(addLocationHint("MYSORE", locs), "Mysore already exists for this customer. It is deactivated: use Reactivate.");
+  assert.match(addLocationHint("x".repeat(81), locs), /80 characters/);
+  assert.equal(addLocationHint("x".repeat(80), locs), "");
+  assert.equal(addLocationHint("Hubli", []), "");
+});
+
+test("assign hint knows when there is no active location yet; ready line names the location and count", () => {
+  assert.equal(assignHint("", 0, 0), "Add a location above first, then choose it here.");
+  assert.match(assignHint("", 2, 2), /Choose a location/);
+  assert.match(assignHint("b", 0, 2), /Tick at least one site/);
+  assert.equal(assignHint("b", 1, 2), "");
+  assert.match(assignHint("", 2), /Choose a location/);
+  assert.equal(assignReady("Gulbarga", 1), "Ready: assign 1 site to Gulbarga.");
+  assert.equal(assignReady("Gulbarga", 3), "Ready: assign 3 sites to Gulbarga.");
+});
+
+const site = (id: string, customerLocationId: string | null) => ({ id, name: id, orderNumber: null, stage: null, customerLocationId });
+const some = [site("1", null), site("2", "b"), site("3", "m")];
+
+test("moving sites: only picked sites that sit in a different location", () => {
+  assert.deepEqual(movingSites(some, ["1", "2", "3"], "b").map((s) => s.id), ["3"]);
+  assert.deepEqual(movingSites(some, ["1"], "b"), []);
+  assert.deepEqual(movingSites(some, ["3"], "m"), []);
+});
+
+test("unassign: only picked sites that have a location are sent, and the hint explains a disabled button", () => {
+  assert.deepEqual(unassignable(some, ["1", "2", "3", "ghost"]), ["2", "3"]);
+  assert.deepEqual(unassignable(some, []), []);
+  assert.equal(unassignHint(some, ["1", "2"], true), "");
+  assert.equal(unassignHint(some, ["2"], false), ""); // ticked while "show all" was on, then switched off: still ticked
+  assert.match(unassignHint(some, [], false), /Show sites that already have a location/);
+  assert.match(unassignHint(some, ["1"], true), /Tick at least one site that has a location/);
 });

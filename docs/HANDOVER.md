@@ -173,7 +173,8 @@ Agent QA: `docs/agent-test-checklist.md`. History: `git log`.
 - Before every push: `npm run build --workspace=packages/shared`; in `apps/api` `npx prisma generate`,
   `npx tsc --noEmit`, `npm run build`; in `apps/admin-web` `npx tsc --noEmit`, `npm run build`; root
   `npm test`. One-shot: `.claude-task/check.ps1` (local file, not committed).
-- Tests: node:test via tsx, mocks only. Current counts: API 222, admin-web 38. New test files must
+- Tests: node:test via tsx, mocks only. Counts on 2026-12-03: API 666 (660 pass, 6 skipped),
+  admin-web 93, vendor-web 32. New test files must
   be added to the app's package.json "test" script. Lint is not set up.
 - Shared changes need a rebuild; a stale real copy in `apps/api/node_modules/@recd/shared` shadows the
   workspace link.

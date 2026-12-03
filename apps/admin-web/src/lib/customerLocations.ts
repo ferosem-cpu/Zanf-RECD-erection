@@ -54,9 +54,39 @@ export function assignableSites(sites: CustomerSiteRow[], showAll: boolean, sear
   return sites.filter((x) => (showAll || !x.customerLocationId) && (!s || [x.name, x.orderNumber, x.address, x.city, x.product].some((v) => (v ?? "").toLowerCase().includes(s))));
 }
 
-/** Why "Assign" is disabled ("" = ready). */
-export function assignHint(locationId: string, selected: number): string {
+/** Why "Add location" is disabled ("" = ready). Same rules as the API: 1-80 characters, unique per customer in any case. */
+export function addLocationHint(name: string, locations: LocationRow[]): string {
+  const n = name.trim();
+  if (!n) return "Type a location name to enable Add location.";
+  if (n.length > 80) return "A location name can be at most 80 characters.";
+  const dup = locations.find((l) => l.name.toLowerCase() === n.toLowerCase());
+  if (dup) return dup.name + " already exists for this customer." + (dup.active ? "" : " It is deactivated: use Reactivate.");
+  return "";
+}
+
+/** Why "Assign" is disabled ("" = ready). Pass the number of active locations to explain the "nothing to choose" case. */
+export function assignHint(locationId: string, selected: number, activeLocations?: number): string {
+  if (activeLocations === 0) return "Add a location above first, then choose it here.";
   if (!locationId) return "Choose a location to enable Assign.";
   if (selected === 0) return "Tick at least one site to enable Assign.";
   return "";
+}
+
+export const assignReady = (location: string, selected: number): string => "Ready: assign " + selected + " site" + (selected === 1 ? "" : "s") + " to " + location + ".";
+
+/** Picked sites that already belong to a different location, so assigning to `targetId` would move them. */
+export function movingSites(sites: CustomerSiteRow[], picked: string[], targetId: string): CustomerSiteRow[] {
+  return sites.filter((s) => picked.includes(s.id) && !!s.customerLocationId && s.customerLocationId !== targetId);
+}
+
+/** The picked site ids that currently have a location: the only ones "unassign" needs to send. */
+export function unassignable(sites: CustomerSiteRow[], picked: string[]): string[] {
+  return sites.filter((s) => picked.includes(s.id) && !!s.customerLocationId).map((s) => s.id);
+}
+
+/** Why "Remove location from selected" is disabled ("" = ready). */
+export function unassignHint(sites: CustomerSiteRow[], picked: string[], showAll: boolean): string {
+  if (unassignable(sites, picked).length) return "";
+  if (!showAll) return "Tick 'Show sites that already have a location' to pick sites to unassign.";
+  return "Tick at least one site that has a location to enable Unassign.";
 }
