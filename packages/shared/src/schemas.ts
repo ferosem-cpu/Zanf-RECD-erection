@@ -329,6 +329,16 @@ export const createVendorUserSchema = z.object({
   title: z.string().trim().max(80).optional(),
 });
 
+/** vendor.zanf.org: a vendor moves its own job forward. */
+export const vendorJobStatusSchema = z.object({
+  status: z.enum(["in_progress", "completed"]),
+  note: z.string().trim().max(2000).optional(),
+});
+
+export const vendorJobNoteSchema = z.object({
+  note: z.string().trim().min(1).max(2000),
+});
+
 export const registerVendorSchema = z.object({
   name: z.string().min(1),
   contactName: z.string().min(1),

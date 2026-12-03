@@ -15,7 +15,7 @@ import { customerPricingRouter } from "./routes/customerPricing";
 import { customersRouter } from "./routes/customers";
 import { productsRouter } from "./routes/products";
 import { vendorsRouter } from "./routes/vendors";
-import { vendorUsersRouter } from "./services/vendorPortalProd";
+import { vendorPortalRouter, vendorUsersRouter } from "./services/vendorPortalProd";
 import { quotationsRouter } from "./routes/quotations";
 import { invoicesRouter } from "./routes/invoices";
 import { purchaseOrdersRouter } from "./routes/purchase-orders";
@@ -73,6 +73,7 @@ app.use("/products", productsRouter);
 // Per-route auth inside, so POST /vendors/register stays public.
 app.use("/vendors", vendorUsersRouter);
 app.use("/vendors", vendorsRouter);
+app.use("/vendor", vendorPortalRouter);
 app.use("/voice-flow", voiceFlowCallbackRouter);
 app.use("/sites", voiceStatusRouter);
 app.use("/sites", sitesRouter);
