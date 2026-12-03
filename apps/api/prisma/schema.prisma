@@ -191,6 +191,9 @@ model Vendor {
   sites   Site[] @relation("VendorSites")
   suppliers Supplier[]
   jobs WorkOrder[] @relation("VendorJobs")
+  rfqInvites RfqInvite[]
+  rfqQuotes  RfqQuote[]
+  files      VendorFile[]
 }
 
 model Product {
@@ -404,6 +407,7 @@ model Site {
   billAllocations BillAllocation[]
 
   @@index([archivedAt])
+  rfqSites RfqSite[]
 }
 
 // ---------------------------------------------------------------------------
@@ -825,6 +829,8 @@ model WorkOrder {
   dueDate     DateTime?
   vendorNotes String?
   rfqId       String?
+  rfq         Rfq?             @relation(fields: [rfqId], references: [id])
+  files       VendorFile[]
   events      WorkOrderEvent[]
 
   @@index([vendorId, status])
@@ -1786,4 +1792,121 @@ model WhatsappOutbox {
   updatedAt      DateTime  @updatedAt
 
   @@index([status, leaseUntil])
+}
+
+/// Vendor portal (M2): a request for quote sent to chosen vendors. Quote amounts are NOT payables.
+model Rfq {
+  id             String   @id @default(cuid())
+  rfqNumber      String   @unique // RFQ/2026-27/0001
+  title          String
+  scope          String
+  dueAt          DateTime @db.Timestamptz(3)
+  status         String   @default("draft") // draft | sent | closed | awarded | cancelled
+  createdById    String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @default(now()) @updatedAt
+  sentAt         DateTime?
+  closedAt       DateTime?
+  awardedQuoteId String?
+  awardedAt      DateTime?
+  awardedById    String?
+  cancelReason   String?
+
+  sites   RfqSite[]
+  invites RfqInvite[]
+  quotes  RfqQuote[]
+  files   VendorFile[]
+  jobs    WorkOrder[]
+
+  @@index([status, dueAt])
+}
+
+model RfqSite {
+  rfqId  String
+  rfq    Rfq    @relation(fields: [rfqId], references: [id], onDelete: Cascade)
+  siteId String
+  site   Site   @relation(fields: [siteId], references: [id], onDelete: Cascade)
+
+  @@id([rfqId, siteId])
+}
+
+model RfqInvite {
+  id            String    @id @default(cuid())
+  rfqId         String
+  rfq           Rfq       @relation(fields: [rfqId], references: [id], onDelete: Cascade)
+  vendorId      String
+  vendor        Vendor    @relation(fields: [vendorId], references: [id])
+  invitedAt     DateTime  @default(now())
+  firstViewedAt DateTime?
+  declinedAt    DateTime?
+  declineReason String?
+
+  @@unique([rfqId, vendorId])
+  @@index([vendorId])
+}
+
+model RfqQuote {
+  id            String    @id @default(cuid())
+  rfqId         String
+  rfq           Rfq       @relation(fields: [rfqId], references: [id], onDelete: Cascade)
+  vendorId      String
+  vendor        Vendor    @relation(fields: [vendorId], references: [id])
+  amount        Decimal   @db.Decimal(12, 2) // excluding GST
+  gstPercent    Decimal?  @db.Decimal(5, 2)
+  notes         String?
+  validUntil    DateTime?
+  leadTimeDays  Int?
+  status        String    @default("submitted") // submitted | withdrawn | awarded | not_awarded
+  revision      Int       @default(1)
+  submittedById String
+  submittedAt   DateTime  @default(now())
+  updatedAt     DateTime  @default(now()) @updatedAt
+
+  revisions RfqQuoteRevision[]
+  files     VendorFile[]
+
+  @@unique([rfqId, vendorId])
+  @@index([vendorId])
+}
+
+/// Audit of every save of a quote.
+model RfqQuoteRevision {
+  id            String   @id @default(cuid())
+  quoteId       String
+  quote         RfqQuote @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  revision      Int
+  amount        Decimal  @db.Decimal(12, 2)
+  gstPercent    Decimal? @db.Decimal(5, 2)
+  notes         String?
+  submittedById String
+  createdAt     DateTime @default(now())
+
+  @@unique([quoteId, revision])
+}
+
+/// Vendor portal (M3). vendorId NULL = a staff file attached to an RFQ.
+model VendorFile {
+  id               String     @id @default(cuid())
+  vendorId         String?
+  vendor           Vendor?    @relation(fields: [vendorId], references: [id], onDelete: Restrict)
+  rfqId            String?
+  rfq              Rfq?       @relation(fields: [rfqId], references: [id])
+  quoteId          String?
+  quote            RfqQuote?  @relation(fields: [quoteId], references: [id])
+  workOrderId      String?
+  workOrder        WorkOrder? @relation(fields: [workOrderId], references: [id])
+  stageEventId     String?
+  kind             String // rfq_doc | quote_doc | job_photo | status_photo
+  fileName         String
+  mimeType         String
+  sizeBytes        Int
+  sha256           String
+  storagePath      String // bucket portal-uploads, prefix vendor/
+  uploadedByUserId String
+  createdAt        DateTime   @default(now())
+
+  @@index([rfqId])
+  @@index([quoteId])
+  @@index([workOrderId])
+  @@index([vendorId])
 }

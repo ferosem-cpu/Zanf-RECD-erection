@@ -222,6 +222,8 @@ export const PERMISSION_KEY = {
   PLACE_ORDER: "place_order",
   /** Use vendor.zanf.org (the /vendor/* API). Only meaningful together with User.vendorId. */
   USE_VENDOR_PORTAL: "use_vendor_portal",
+  /** Create RFQs, compare and award vendor quotes. */
+  MANAGE_RFQS: "manage_rfqs",
   ...PERMISSION_KEY_FINANCE,
 } as const;
 export type PermissionKey = (typeof PERMISSION_KEY)[keyof typeof PERMISSION_KEY];
@@ -420,3 +422,26 @@ export const EXPENSE_CATEGORY_KEY = {
   MISC: "misc",
 } as const;
 export type ExpenseCategoryKey = (typeof EXPENSE_CATEGORY_KEY)[keyof typeof EXPENSE_CATEGORY_KEY];
+
+/** Vendor portal: request-for-quote lifecycle. */
+export const RFQ_STATUS = {
+  DRAFT: "draft",
+  SENT: "sent",
+  CLOSED: "closed",
+  AWARDED: "awarded",
+  CANCELLED: "cancelled",
+} as const;
+
+export const QUOTE_STATUS = {
+  SUBMITTED: "submitted",
+  WITHDRAWN: "withdrawn",
+  AWARDED: "awarded",
+  NOT_AWARDED: "not_awarded",
+} as const;
+
+export const VENDOR_FILE_KIND = {
+  RFQ_DOC: "rfq_doc",
+  QUOTE_DOC: "quote_doc",
+  JOB_PHOTO: "job_photo",
+  STATUS_PHOTO: "status_photo",
+} as const;

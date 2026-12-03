@@ -23,6 +23,12 @@ export function columns(model: string): string[] {
 /** model -> migration that creates it, with all its columns. */
 export const NEW_TABLES: Record<string, string> = {
   WorkOrderEvent: "20261204100000_vendor_jobs",
+  Rfq: "20261205100000_vendor_rfqs",
+  RfqSite: "20261205100000_vendor_rfqs",
+  RfqInvite: "20261205100000_vendor_rfqs",
+  RfqQuote: "20261205100000_vendor_rfqs",
+  RfqQuoteRevision: "20261205100000_vendor_rfqs",
+  VendorFile: "20261206100000_vendor_files",
 };
 /** [model, new column, migration that adds it] */
 const NEW_COLUMNS: [string, string, string][] = [
