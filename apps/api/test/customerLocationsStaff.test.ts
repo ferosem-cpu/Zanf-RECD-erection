@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DB, installFakePrisma, mkCustomer, mkLocation, mkSite, mkUser, resetDb } from "./_portalFake";
 import { signToken } from "../src/lib/jwt";
+import { ROLE_DEFINITIONS } from "../prisma/roleDefinitions";
 
 let server: Server; let base = "";
 const perms = (...keys: string[]) => keys.map((k) => ({ permission: { key: k } }));
@@ -42,7 +43,7 @@ async function req(as: string | null, method: string, p: string, body?: unknown)
 
 test("every location and contact route needs the existing customer-management permission", async () => {
   const calls: [string, string, unknown?][] = [["GET", "/customers/C1/locations"], ["POST", "/customers/C1/locations", { name: "Hubli" }], ["PUT", "/customers/C1/locations/L_blr", { name: "Bengaluru" }],
-    ["GET", "/customers/C1/contacts"], ["POST", "/customers/C1/contacts", { name: "A", email: "a@x.in" }], ["PUT", "/customers/C1/contacts/c1a", { name: "B" }], ["PUT", "/sites/s1/location", { customerLocationId: null }]];
+    ["GET", "/customers/C1/contacts"], ["POST", "/customers/C1/contacts", { name: "A", email: "a@x.in" }], ["PUT", "/customers/C1/contacts/c1a", { name: "B" }], ["PUT", "/sites/s1/location", { customerLocationId: null }], ["PUT", "/customers/C1/sites/unassign", { siteIds: ["s1"] }]];
   for (const [m, p, b] of calls) {
     assert.equal((await req(null, m, p, b)).status, 401, "no token " + p);
     assert.equal((await req("viewer", m, p, b)).status, 403, "no permission " + p);
@@ -150,4 +151,58 @@ test("bulk assign: permission and customer-user guards", async () => {
   assert.equal((await req("viewer", "GET", "/customers/C1/sites")).status, 403);
   assert.equal((await req("viewer", "PUT", "/customers/C1/locations/L_blr/sites", { siteIds: ["s1"] })).status, 403);
   assert.equal(DB.sites.find((s) => s.id === "s1")!.customerLocationId, null);
+});
+
+const siteLoc = (id: string) => DB.sites.find((s) => s.id === id)!.customerLocationId;
+
+test("bulk unassign: clears only this customer's located sites", async () => {
+  seed(); mkSite("u1", "C1", "L_blr"); mkSite("u2", "C1", "L_old"); mkSite("u3", "C1", "L_blr"); mkSite("f1", "C2", "L_x");
+  const r = await req("mgr", "PUT", "/customers/C1/sites/unassign", { siteIds: ["u1", "u1", "u2", "s1", "f1", "ghost"] });
+  assert.equal(r.status, 200); assert.deepEqual(r.body, { unassigned: 2, requested: 5 }); // s1 had no location, f1 is C2's
+  assert.equal(siteLoc("u1"), null); assert.equal(siteLoc("u2"), null);
+  assert.equal(siteLoc("u3"), "L_blr", "not picked"); assert.equal(siteLoc("f1"), "L_x", "foreign site untouched");
+  for (const bad of [{}, { siteIds: [] }, { siteIds: ["u3"], x: 1 }, { siteIds: Array(201).fill("a") }]) assert.equal((await req("mgr", "PUT", "/customers/C1/sites/unassign", bad)).status, 400, JSON.stringify(bad).slice(0, 40));
+  assert.equal(siteLoc("u3"), "L_blr");
+  assert.equal((await req("mgr", "PUT", "/customers/NOPE/sites/unassign", { siteIds: ["u3"] })).status, 404);
+});
+
+/** Every portal-access route, with names unique to `tag` so one run does not collide with the next. */
+const portalCalls = (tag: string, locId: string, contactId: string): [string, string, unknown?][] => [
+  ["GET", "/customers/C1/locations"], ["POST", "/customers/C1/locations", { name: "Loc " + tag }], ["PUT", "/customers/C1/locations/" + locId, { name: "Ren " + tag }], ["PUT", "/customers/C1/locations/" + locId, { active: false }],
+  ["GET", "/customers/C1/sites"], ["PUT", "/customers/C1/locations/L_blr/sites", { siteIds: ["s1"] }], ["PUT", "/customers/C1/sites/unassign", { siteIds: ["s1"] }],
+  ["GET", "/customers/C1/contacts"], ["POST", "/customers/C1/contacts", { name: "N " + tag, email: tag + "@deccan.test" }], ["PUT", "/customers/C1/contacts/" + contactId, { name: "E " + tag }],
+];
+
+test("role matrix: a staff role can manage portal access if and only if its definition holds manage_orders", async () => {
+  seed();
+  const allowed: string[] = [];
+  for (const [key, def] of Object.entries(ROLE_DEFINITIONS)) {
+    const user = "role_" + key; const locId = "L_" + key;
+    mkUser(user, null, null, { role: { key, permissions: perms(...def.permissions) }, vendor: null });
+    mkLocation(locId, "C1", "Own " + key);
+    const may = def.permissions.includes("manage_orders");
+    for (const [m, p, b] of portalCalls(key, locId, "c1a")) {
+      const status = (await req(user, m, p, b)).status;
+      if (may) assert.ok(status >= 200 && status < 300, key + " " + m + " " + p + " -> " + status);
+      else assert.equal(status, 403, key + " " + m + " " + p);
+    }
+    if (may) allowed.push(key);
+    else assert.equal(DB.locations.find((l) => l.id === locId)!.name, "Own " + key);
+  }
+  for (const key of ["super_admin", "owner_admin", "management", "sales"]) assert.ok(allowed.includes(key), key + " should manage portal access");
+  for (const key of ["customer", "erection_engineer"]) assert.ok(!allowed.includes(key), key);
+});
+
+test("customer and vendor accounts are refused on every portal-access route even when they hold manage_orders", async () => {
+  seed(); mkSite("v1", "C1", "L_blr");
+  assert.notEqual(process.env.PORTAL_ENABLED, "true"); // the route's own refusal, not the sign-in block
+  mkUser("vend", null, null, { vendorId: "V1", vendor: { status: "approved" }, role: { key: "erection_engineer", permissions: perms("manage_orders") } });
+  const snapshot = () => JSON.stringify([DB.locations, DB.sites.map((s) => [s.id, s.customerLocationId]), DB.users.map((u) => [u.id, u.name, u.isActive, u.customerLocationId])]);
+  const before = snapshot();
+  for (const who of ["cust", "vend"]) {
+    for (const [m, p, b] of [...portalCalls(who, "L_blr", "c1a"), ["PUT", "/customers/C1/sites/unassign", { siteIds: ["v1"] }] as [string, string, unknown]]) {
+      assert.equal((await req(who, m, p, b)).status, 403, who + " " + m + " " + p);
+    }
+  }
+  assert.equal(snapshot(), before);
 });
