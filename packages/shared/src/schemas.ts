@@ -339,6 +339,43 @@ export const vendorJobNoteSchema = z.object({
   note: z.string().trim().min(1).max(2000),
 });
 
+// ---------- Vendor portal: requests for quote ----------
+const rfqFields = {
+  title: z.string().trim().min(1).max(200),
+  scope: z.string().trim().min(1).max(8000),
+  /** Quote deadline: an instant (the UI collects India date and time). */
+  dueAt: z.string().datetime({ offset: true }),
+  siteIds: z.array(z.string().min(1)).max(50),
+  vendorIds: z.array(z.string().min(1)).max(50),
+};
+
+export const createRfqSchema = z.object({ ...rfqFields, siteIds: rfqFields.siteIds.default([]), vendorIds: rfqFields.vendorIds.default([]) });
+export const updateRfqSchema = z.object(rfqFields).partial();
+export const extendRfqSchema = z.object({ dueAt: rfqFields.dueAt });
+export const cancelRfqSchema = z.object({ reason: z.string().trim().max(500).optional() });
+export const awardRfqSchema = z.object({
+  quoteId: z.string().min(1),
+  createJob: z
+    .object({
+      siteId: z.string().min(1),
+      title: z.string().trim().min(1).max(200),
+      dueDate: z.string().datetime({ offset: true }).optional(),
+      taskType: z.string().min(1).max(60).default("installation"),
+    })
+    .optional(),
+});
+
+export const vendorQuoteSchema = z.object({
+  /** Rupees, excluding GST. */
+  amount: z.number().positive().max(9_999_999_999),
+  gstPercent: z.number().min(0).max(100).nullable().optional(),
+  notes: z.string().trim().max(4000).nullable().optional(),
+  validUntil: z.string().datetime({ offset: true }).nullable().optional(),
+  leadTimeDays: z.number().int().min(0).max(3650).nullable().optional(),
+  fileIds: z.array(z.string().min(1)).max(10).default([]),
+});
+export const declineRfqSchema = z.object({ reason: z.string().trim().max(500).optional() });
+
 export const registerVendorSchema = z.object({
   name: z.string().min(1),
   contactName: z.string().min(1),

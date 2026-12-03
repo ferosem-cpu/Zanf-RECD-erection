@@ -20,6 +20,8 @@ import {
   notifyVendorMembers,
 } from "../services/vendorJobs";
 import { VENDOR_MOVES } from "../services/vendorJobMoves";
+import { fileView, sendVendorFile } from "../services/vendorFiles";
+import { deleteFiles, getFile, putFile } from "../lib/portalStorage";
 
 export const workOrdersRouter = Router();
 workOrdersRouter.use(authenticate);
@@ -134,6 +136,18 @@ workOrdersRouter.get(
     res.json(viewFor(req, workOrder));
   },
 );
+
+/** Photos and files on a job, staff side. */
+workOrdersRouter.get("/:id/files", requirePermission(PERMISSION_KEY.MANAGE_WORK_ORDERS), denyExternalAccounts, async (req, res) => {
+  const files = await prisma.vendorFile.findMany({ where: { workOrderId: asString(req.params.id) }, orderBy: { createdAt: "asc" } });
+  res.json(files.map(fileView));
+});
+
+workOrdersRouter.get("/:id/files/:fileId/content", requirePermission(PERMISSION_KEY.MANAGE_WORK_ORDERS), denyExternalAccounts, async (req, res) => {
+  const file = await prisma.vendorFile.findFirst({ where: { id: asString(req.params.fileId), workOrderId: asString(req.params.id) } });
+  if (!file) return res.status(404).json({ error: "Not found" });
+  await sendVendorFile({ put: putFile, get: getFile, remove: deleteFiles }, res, file);
+});
 
 /** Staff timeline of a job (status moves, vendor notes and photos). */
 workOrdersRouter.get("/:id/events", requirePermission(PERMISSION_KEY.MANAGE_WORK_ORDERS), denyExternalAccounts, async (req, res) => {

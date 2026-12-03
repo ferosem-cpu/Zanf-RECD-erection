@@ -73,7 +73,10 @@ export async function serveRouter(t: any, mount: string, router: Router) {
   return async (actor: ActorName, method: string, path: string, body?: unknown) => {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (actor !== "anon") headers.Authorization = `Bearer ${signToken({ userId: actor, roleKey: ACTORS[actor].roleKey })}`;
-    const res = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    // A Buffer is sent as the raw file body of an upload.
+    const raw = Buffer.isBuffer(body);
+    if (raw) headers["Content-Type"] = "application/octet-stream";
+    const res = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : raw ? new Uint8Array(body as Buffer) : JSON.stringify(body) });
     const text = await res.text();
     let json: any = null;
     try { json = JSON.parse(text); } catch { /* binary or empty */ }

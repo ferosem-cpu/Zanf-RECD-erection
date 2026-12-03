@@ -2,7 +2,7 @@ import "./_testEnv";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fakeUsers, serveRouter, type ActorName } from "./_fakePrisma";
-import { jobWorld, SECRETS, withTransaction } from "./_vendorWorld";
+import { fakeStorage, jobWorld, SECRETS, withTransaction } from "./_vendorWorld";
 import { createVendorPortalRouter } from "../src/routes/vendorPortal";
 import { authenticate } from "../src/middleware/auth";
 
@@ -17,7 +17,7 @@ async function setup(t: any) {
   fakeUsers(t);
   const db = withTransaction(jobWorld());
   const notices: any[] = [];
-  const router = createVendorPortalRouter({ authenticate, db, strict: true, notify: async (n) => { notices.push(n); } });
+  const router = createVendorPortalRouter({ authenticate, db, strict: true, storage: fakeStorage(), notify: async (n) => { notices.push(n); } });
   const call = await serveRouter(t, "/vendor", router);
   return { db, notices, call };
 }
@@ -60,7 +60,7 @@ test("lists and counts hold only the caller's own non-draft jobs", async (t) => 
   const { call } = await setup(t);
   assert.deepEqual((await call("vendorA", "GET", "/vendor/jobs")).body.jobs.map((j: any) => j.id), ["jobA"]);
   assert.deepEqual((await call("vendorB", "GET", "/vendor/jobs")).body.jobs.map((j: any) => j.id), ["jobB"]);
-  assert.deepEqual((await call("vendorA", "GET", "/vendor/dashboard")).body, { openJobs: 1, dueThisWeek: 1 });
+  assert.deepEqual((await call("vendorA", "GET", "/vendor/dashboard")).body, { openJobs: 1, dueThisWeek: 1, rfqsAwaitingQuote: 0, quotesSubmitted: 0 });
   assert.equal((await call("vendorA", "GET", "/vendor/jobs/draftA")).status, 404, "drafts are invisible");
   assert.equal((await call("vendorA", "GET", "/vendor/me")).body.user.email, "alpha@example.test");
 });

@@ -3,7 +3,7 @@
  * from here, so isolation is never UI-only. A record outside the scope is answered with 404.
  * Mirrors services/portalScope.ts.
  */
-import { WORK_ORDER_STATUS } from "@recd/shared";
+import { RFQ_STATUS, VENDOR_FILE_KIND, WORK_ORDER_STATUS } from "@recd/shared";
 
 export interface VendorScope {
   vendorId: string;
@@ -27,3 +27,17 @@ export const siteWhere = (s: VendorScope) => ({ vendorId: s.vendorId });
 
 /** Sites whose timeline the vendor may read: assigned to it, or carrying one of its visible jobs. */
 export const timelineSiteWhere = (s: VendorScope) => ({ OR: [siteWhere(s), { workOrders: { some: jobWhere(s) } }] });
+
+/** Only RFQs this vendor was invited to AND that were actually sent (a draft cancelled before sending stays hidden). */
+export const rfqWhere = (s: VendorScope) => ({
+  invites: { some: { vendorId: s.vendorId } },
+  sentAt: { not: null },
+  status: { in: [RFQ_STATUS.SENT, RFQ_STATUS.CLOSED, RFQ_STATUS.AWARDED, RFQ_STATUS.CANCELLED] as string[] },
+});
+
+export const quoteWhere = (s: VendorScope) => ({ vendorId: s.vendorId });
+
+/** Own files, or staff documents on an RFQ the vendor can see. */
+export const fileWhere = (s: VendorScope) => ({
+  OR: [{ vendorId: s.vendorId }, { vendorId: null, kind: VENDOR_FILE_KIND.RFQ_DOC as string, rfq: rfqWhere(s) }],
+});

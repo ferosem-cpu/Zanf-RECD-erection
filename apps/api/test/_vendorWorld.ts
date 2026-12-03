@@ -16,6 +16,10 @@ export function matches(row: any, where: any): boolean {
     if (cond === null) return field == null;
     if (!isOperatorObject(cond)) return value(field) === value(cond);
     if ("some" in cond) return (field ?? []).some((r: any) => matches(r, cond.some));
+    // Fail loudly rather than quietly match nothing: a filter this fake cannot evaluate proves nothing.
+    for (const unsupported of ["none", "every", "is", "isNot", "contains", "startsWith", "endsWith"]) {
+      if (unsupported in cond) throw new Error("fake db: unsupported operator " + unsupported);
+    }
     const ops = ["equals", "not", "in", "notIn", "lt", "lte", "gt", "gte", "mode"];
     if (!Object.keys(cond).some((k) => ops.includes(k))) return field != null && matches(field, cond); // relation filter
     return Object.entries(cond).every(([op, x]: [string, any]) => {
@@ -34,7 +38,8 @@ export function matches(row: any, where: any): boolean {
 let seq = 0;
 
 /** Delegate over an array of rows. `defaults` fills columns/relations of created rows. */
-export function table(rows: any[], defaults: (data: any) => Record<string, unknown> = () => ({})) {
+export function table(rows: any[], defaults: (data: any) => Record<string, unknown> = () => ({}), decorate: (row: any) => void = () => {}) {
+  rows.forEach(decorate);
   const copy = (r: any) => (r ? { ...r } : null);
   const find = (where: any) => rows.filter((r) => matches(r, where));
   const apply = (row: any, data: any) => {
@@ -46,6 +51,7 @@ export function table(rows: any[], defaults: (data: any) => Record<string, unkno
   };
   const create = (data: any) => {
     const row = { id: data.id ?? "new" + ++seq, createdAt: new Date(), ...defaults(data), ...data };
+    decorate(row);
     rows.push(row);
     return row;
   };
@@ -120,7 +126,17 @@ export function jobWorld() {
       stageEvent("se2", "siteA", "vB", "SECRET-OTHER-VENDOR comment"),
       stageEvent("se3", "siteB", "vB", "SECRET-OTHER-VENDOR site b"),
     ]),
-    user: table([{ id: "vendorA", name: "Alpha Person", email: "alpha@example.test", passwordHash: "SECRET-HASH" }, { id: "vendorB", name: "Beta Person", email: "beta@example.test" }]),
+    user: table([
+      { id: "vendorA", name: "Alpha Person", email: "alpha@example.test", passwordHash: "SECRET-HASH", vendorId: "vA", isActive: true },
+      { id: "vendorB", name: "Beta Person", email: "beta@example.test", vendorId: "vB", isActive: true },
+    ]),
+    rfq: table([]),
+    rfqSite: table([]),
+    rfqInvite: table([]),
+    rfqQuote: table([]),
+    rfqQuoteRevision: table([]),
+    vendorFile: table([]),
+    documentSequence: table([]),
     vendor: table([
       { id: "vA", name: "TEST Vendor Alpha", status: "approved", contactPhone: "SECRET-PHONE" },
       { id: "vB", name: "TEST Vendor Beta", status: "approved" },
@@ -133,3 +149,74 @@ export function withTransaction<T extends object>(db: T): T & { $transaction: (f
   full.$transaction = async (fn: any) => fn(full);
   return full;
 }
+
+export const B_AMOUNT = "987654.32";
+
+/** jobWorld plus RFQs: one sent to both vendors (B has quoted), one only to A, a draft, and one cancelled unsent. */
+export function rfqWorld(now = new Date()) {
+  const world = jobWorld();
+  const soon = new Date(now.getTime() + 86400_000);
+  const rfqInvite = table(
+    [["both", "vA"], ["both", "vB"], ["onlyA", "vA"], ["draft", "vA"], ["unsent", "vA"]].map(([rfqId, vendorId]) => ({
+      id: `i-${rfqId}-${vendorId}`, rfqId, vendorId, declinedAt: null, firstViewedAt: null, declineReason: null,
+    })),
+    () => ({ declinedAt: null, firstViewedAt: null, declineReason: null }),
+  );
+  const withInvites = (r: any) => Object.defineProperty(r, "invites", { enumerable: true, configurable: true, get: () => rfqInvite.rows.filter((i) => i.rfqId === r.id) });
+  const rfqRow = (id: string, status: string, extra: Record<string, unknown> = {}) => ({
+    id, rfqNumber: "RFQ/2026-27/" + id, title: "TEST " + id, scope: "Scope of " + id, status, dueAt: soon, createdById: "staff",
+    sentAt: status === "draft" ? null : now, closedAt: null, awardedQuoteId: null, createdAt: now, ...extra,
+  });
+  const rfq = table(
+    [rfqRow("both", "sent"), rfqRow("onlyA", "sent"), rfqRow("draft", "draft"), rfqRow("unsent", "cancelled", { sentAt: null })],
+    () => ({ sentAt: null, closedAt: null, awardedQuoteId: null }),
+    withInvites,
+  );
+  const quote = (id: string, rfqId: string, vendorId: string, amount: string) => ({
+    id, rfqId, vendorId, amount, gstPercent: "18.00", notes: vendorId === "vB" ? "SECRET-OTHER-VENDOR quote" : "ours", validUntil: null,
+    leadTimeDays: 10, status: "submitted", revision: 1, submittedById: vendorId, submittedAt: now,
+  });
+  const rfqQuote = table([quote("qB", "both", "vB", B_AMOUNT), quote("qA1", "onlyA", "vA", "1000.00")]);
+  const withRfq = (f: any) => Object.defineProperty(f, "rfq", { enumerable: true, configurable: true, get: () => rfq.rows.find((r) => r.id === f.rfqId) ?? null });
+  const fileRow = (id: string, vendorId: string | null, kind: string, extra: Record<string, unknown>) => ({
+    id, vendorId, kind, rfqId: null, quoteId: null, workOrderId: null, stageEventId: null, fileName: id + ".pdf", mimeType: "application/pdf",
+    sizeBytes: 12, createdAt: now, storagePath: "vendor/" + id, uploadedByUserId: vendorId === "vA" ? "vendorA" : vendorId === "vB" ? "vendorB" : "staff", ...extra,
+  });
+  const vendorFile = table(
+    [
+      fileRow("staffDoc", null, "rfq_doc", { rfqId: "onlyA" }),
+      fileRow("draftDoc", null, "rfq_doc", { rfqId: "draft" }),
+      fileRow("quoteDocB", "vB", "quote_doc", { rfqId: "both", fileName: "SECRET-OTHER-VENDOR.pdf" }),
+      fileRow("quoteDocA", "vA", "quote_doc", { rfqId: "onlyA" }),
+      fileRow("photoA", "vA", "status_photo", { workOrderId: "jobA" }),
+    ],
+    () => ({ stageEventId: null, quoteId: null, rfqId: null, workOrderId: null }),
+    withRfq,
+  );
+  world.siteStageEvent.rows.push(
+    { id: "seMine", siteId: "siteA", createdById: "vendorA", comment: "posted", createdAt: now, stageDefinition: { label: "Erection" }, statusOption: { label: "Done" }, createdBy: { vendorId: "vA" } } as any,
+  );
+  return {
+    ...world,
+    rfq,
+    rfqInvite,
+    rfqQuote,
+    vendorFile,
+    rfqQuoteRevision: table([]),
+    rfqSite: table([{ rfqId: "both", siteId: "siteA" }, { rfqId: "onlyA", siteId: "siteA" }]),
+    documentSequence: table([], () => ({})),
+  };
+}
+
+export function fakeStorage() {
+  const files = new Map<string, Buffer>();
+  return {
+    files,
+    put: async (path: string, bytes: Buffer) => { files.set(path, bytes); },
+    get: async (path: string) => files.get(path) ?? Buffer.from("%PDF-stored"),
+    remove: async (paths: string[]) => { paths.forEach((p) => files.delete(p)); },
+  };
+}
+
+export const PDF = Buffer.from("%PDF-1.4 test file body");
+export const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(32, 1)]);

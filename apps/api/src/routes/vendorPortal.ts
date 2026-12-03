@@ -5,18 +5,22 @@
  * uses the existing /sites/:id/stage-events and /sites/:id/voice-status/* routes, which check Site.vendorId.
  */
 import { Router, type RequestHandler, type Response, type NextFunction } from "express";
-import { PERMISSION_KEY, WORK_ORDER_STATUS, vendorJobNoteSchema, vendorJobStatusSchema } from "@recd/shared";
+import { PERMISSION_KEY, QUOTE_STATUS, RFQ_STATUS, WORK_ORDER_STATUS, vendorJobNoteSchema, vendorJobStatusSchema } from "@recd/shared";
 import { requirePermission, type AuthenticatedRequest } from "../middleware/auth";
 import { asString } from "../lib/params";
 import { vendorSafe } from "../lib/vendorProjection";
 import { VENDOR_MOVES } from "../services/vendorJobMoves";
-import { jobWhere, timelineSiteWhere, vendorScopeOf, VendorScopeError, type VendorScope } from "../services/vendorScope";
+import { addVendorRfqRoutes } from "./vendorRfqs";
+import { fileView } from "../services/vendorFiles";
+import type { VendorStorage } from "../services/vendorFiles";
+import { jobWhere, quoteWhere, rfqWhere, timelineSiteWhere, vendorScopeOf, VendorScopeError, type VendorScope } from "../services/vendorScope";
 
 export interface VendorPortalDeps {
   authenticate: RequestHandler;
   db: any;
   notify: (args: { recipientId: string; templateKey: string; data: Record<string, unknown>; channels?: any }) => Promise<unknown>;
   now?: () => Date;
+  storage: VendorStorage;
   /** Tests: make the output guard throw instead of stripping. */
   strict?: boolean;
 }
@@ -124,12 +128,20 @@ export function createVendorPortalRouter(deps: VendorPortalDeps): Router {
     const scope = req.scope!;
     const open = { AND: [jobWhere(scope), { status: { in: OPEN_STATUSES } }] };
     const weekEnd = new Date(now().getTime() + 7 * 86400_000);
-    const [openJobs, dueThisWeek] = await Promise.all([
+    const [openJobs, dueThisWeek, openRfqs, quotesSubmitted] = await Promise.all([
       deps.db.workOrder.count({ where: open }),
       // Includes overdue jobs: they need attention at least as much.
       deps.db.workOrder.count({ where: { AND: [...open.AND, { dueDate: { not: null, lte: weekEnd } }] } }),
+      deps.db.rfq.findMany({ where: { AND: [rfqWhere(scope), { status: RFQ_STATUS.SENT, dueAt: { gt: now() } }] }, select: { id: true } }),
+      deps.db.rfqQuote.count({ where: { ...quoteWhere(scope), status: QUOTE_STATUS.SUBMITTED } }),
     ]);
-    send(res, { openJobs, dueThisWeek });
+    const ids = openRfqs.map((r: any) => r.id);
+    const [quoted, declined] = await Promise.all([
+      deps.db.rfqQuote.findMany({ where: { rfqId: { in: ids }, ...quoteWhere(scope), status: QUOTE_STATUS.SUBMITTED }, select: { rfqId: true } }),
+      deps.db.rfqInvite.findMany({ where: { rfqId: { in: ids }, vendorId: scope.vendorId, declinedAt: { not: null } }, select: { rfqId: true } }),
+    ]);
+    const answered = new Set([...quoted, ...declined].map((r: any) => r.rfqId));
+    send(res, { openJobs, dueThisWeek, rfqsAwaitingQuote: ids.filter((id: string) => !answered.has(id)).length, quotesSubmitted });
   });
 
   router.get("/jobs", async (req: VendorRequest, res) => {
@@ -159,12 +171,14 @@ export function createVendorPortalRouter(deps: VendorPortalDeps): Router {
       events: { orderBy: { createdAt: "asc" }, include: { actor: { select: { name: true, vendorId: true } } } },
     });
     if (!job) return notFound(res);
+    const files = await deps.db.vendorFile.findMany({ where: { workOrderId: job.id, vendorId: req.scope!.vendorId }, orderBy: { createdAt: "asc" } });
     send(res, {
       ...jobView(job, req.scope!),
       instructions: job.instructions,
       vendorNotes: job.vendorNotes,
       products: job.products.map((p: any) => ({ name: p.product.name, model: p.product.model })),
       events: visibleEvents(job.events, req.scope!),
+      files: files.map(fileView),
     });
   });
 
@@ -255,6 +269,8 @@ export function createVendorPortalRouter(deps: VendorPortalDeps): Router {
       }),
     });
   });
+
+  addVendorRfqRoutes(router, deps, send);
 
   return router;
 }
