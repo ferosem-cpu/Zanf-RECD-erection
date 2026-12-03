@@ -159,3 +159,13 @@ test("vendor notice e-mails carry no amounts and show India time", () => {
   assert.match(result.text, /not awarded/);
   assert.ok(!result.html.includes("<table"));
 });
+
+test("the old work-order route gives a vendor engineer only the allowed status moves", async (t) => {
+  const log = fake(t, { siteVendor: "vA", job: { id: "w1", siteId: "s1", vendorId: "vA", status: "assigned", createdById: "staff", assignedToId: "vendorA", workOrderNumber: "WO-1", title: "T" } });
+  const call = await api(t);
+  for (const status of ["cancelled", "draft", "completed", "whatever"]) {
+    assert.equal((await call("vendorA", "PATCH", "/work-orders/w1", { status })).status, 409, status);
+  }
+  assert.equal(log.jobs.length, 0);
+  assert.equal((await call("vendorA", "PATCH", "/work-orders/w1", { completionNotes: "note", status: "assigned" })).status, 200, "unchanged status is fine");
+});

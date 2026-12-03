@@ -19,6 +19,7 @@ import {
   JobRuleError,
   notifyVendorMembers,
 } from "../services/vendorJobs";
+import { VENDOR_MOVES } from "../services/vendorJobMoves";
 
 export const workOrdersRouter = Router();
 workOrdersRouter.use(authenticate);
@@ -224,6 +225,10 @@ workOrdersRouter.patch(
     if (!canManage) {
       if (existing.assignedToId !== req.auth!.userId || hiddenFromVendor(req, existing)) {
         return res.status(403).json({ error: "This work order is not assigned to you" });
+      }
+      // A vendor job follows the same moves here as on vendor.zanf.org.
+      if (existing.vendorId && parsed.data.status !== undefined && parsed.data.status !== existing.status && VENDOR_MOVES[existing.status] !== parsed.data.status) {
+        return res.status(409).json({ error: "That status change is not allowed for this job now" });
       }
       if (
         parsed.data.title !== undefined ||

@@ -9,6 +9,7 @@ import { PERMISSION_KEY, WORK_ORDER_STATUS, vendorJobNoteSchema, vendorJobStatus
 import { requirePermission, type AuthenticatedRequest } from "../middleware/auth";
 import { asString } from "../lib/params";
 import { vendorSafe } from "../lib/vendorProjection";
+import { VENDOR_MOVES } from "../services/vendorJobMoves";
 import { jobWhere, timelineSiteWhere, vendorScopeOf, VendorScopeError, type VendorScope } from "../services/vendorScope";
 
 export interface VendorPortalDeps {
@@ -24,11 +25,6 @@ export type VendorRequest = AuthenticatedRequest & { scope?: VendorScope };
 
 export const PAGE_SIZE = 50;
 const OPEN_STATUSES: string[] = [WORK_ORDER_STATUS.ASSIGNED, WORK_ORDER_STATUS.IN_PROGRESS];
-/** The only moves a vendor can make. Vendors cannot cancel or reopen. */
-const VENDOR_MOVES: Record<string, string> = {
-  [WORK_ORDER_STATUS.ASSIGNED]: WORK_ORDER_STATUS.IN_PROGRESS,
-  [WORK_ORDER_STATUS.IN_PROGRESS]: WORK_ORDER_STATUS.COMPLETED,
-};
 
 const jobSelect = {
   id: true,
