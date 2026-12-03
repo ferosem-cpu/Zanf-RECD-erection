@@ -3,7 +3,8 @@ export const TOKEN_KEY = "zan_vendor_token";
 export const VENDOR_ONLY_MESSAGE = "This sign-in is for vendor accounts.";
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  /** `code` is the API's machine-readable reason, when it sends one (e.g. "stage_already_done"). */
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
     this.name = "ApiError";
   }
@@ -71,7 +72,7 @@ export function createClient(deps: ClientDeps) {
         clearToken();
         deps.onSessionEnd();
       }
-      throw new ApiError(res.status, errorMessage(payload, res.status));
+      throw new ApiError(res.status, errorMessage(payload, res.status), (payload as { code?: string } | null)?.code);
     }
     return res;
   }
