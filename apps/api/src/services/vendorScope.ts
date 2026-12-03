@@ -3,7 +3,7 @@
  * from here, so isolation is never UI-only. A record outside the scope is answered with 404.
  * Mirrors services/portalScope.ts.
  */
-import { RFQ_STATUS, VENDOR_FILE_KIND, WORK_ORDER_STATUS } from "@recd/shared";
+import { BILL_STATUS, RFQ_STATUS, VENDOR_FILE_KIND, WORK_ORDER_STATUS } from "@recd/shared";
 
 export interface VendorScope {
   vendorId: string;
@@ -41,3 +41,8 @@ export const quoteWhere = (s: VendorScope) => ({ vendorId: s.vendorId });
 export const fileWhere = (s: VendorScope) => ({
   OR: [{ vendorId: s.vendorId }, { vendorId: null, kind: VENDOR_FILE_KIND.RFQ_DOC as string, rfq: rfqWhere(s) }],
 });
+
+/** Bills of the Supplier linked to this vendor (Supplier.vendorId). Deleted bills never show. */
+export const billWhere = (s: VendorScope) => ({ supplier: { vendorId: s.vendorId }, status: { not: BILL_STATUS.DELETED as string } });
+
+export const paymentWhere = (s: VendorScope) => ({ supplier: { vendorId: s.vendorId } });

@@ -137,6 +137,8 @@ export function jobWorld() {
     rfqQuoteRevision: table([]),
     vendorFile: table([]),
     documentSequence: table([]),
+    bill: table([]),
+    paymentMade: table([]),
     vendor: table([
       { id: "vA", name: "TEST Vendor Alpha", status: "approved", contactPhone: "SECRET-PHONE" },
       { id: "vB", name: "TEST Vendor Beta", status: "approved" },

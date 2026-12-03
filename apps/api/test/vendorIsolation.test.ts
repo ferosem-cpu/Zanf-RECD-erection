@@ -60,7 +60,7 @@ test("lists and counts hold only the caller's own non-draft jobs", async (t) => 
   const { call } = await setup(t);
   assert.deepEqual((await call("vendorA", "GET", "/vendor/jobs")).body.jobs.map((j: any) => j.id), ["jobA"]);
   assert.deepEqual((await call("vendorB", "GET", "/vendor/jobs")).body.jobs.map((j: any) => j.id), ["jobB"]);
-  assert.deepEqual((await call("vendorA", "GET", "/vendor/dashboard")).body, { openJobs: 1, dueThisWeek: 1, rfqsAwaitingQuote: 0, quotesSubmitted: 0 });
+  assert.deepEqual((await call("vendorA", "GET", "/vendor/dashboard")).body, { openJobs: 1, dueThisWeek: 1, rfqsAwaitingQuote: 0, quotesSubmitted: 0, billsOutstanding: { count: 0, amount: "0.00" } });
   assert.equal((await call("vendorA", "GET", "/vendor/jobs/draftA")).status, 404, "drafts are invisible");
   assert.equal((await call("vendorA", "GET", "/vendor/me")).body.user.email, "alpha@example.test");
 });

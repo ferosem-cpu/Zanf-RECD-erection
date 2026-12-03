@@ -11,6 +11,7 @@ import { asString } from "../lib/params";
 import { vendorSafe } from "../lib/vendorProjection";
 import { VENDOR_MOVES } from "../services/vendorJobMoves";
 import { addVendorRfqRoutes } from "./vendorRfqs";
+import { addVendorBillRoutes, outstandingSummary } from "./vendorBills";
 import { fileView } from "../services/vendorFiles";
 import type { VendorStorage } from "../services/vendorFiles";
 import { jobWhere, quoteWhere, rfqWhere, timelineSiteWhere, vendorScopeOf, VendorScopeError, type VendorScope } from "../services/vendorScope";
@@ -141,7 +142,9 @@ export function createVendorPortalRouter(deps: VendorPortalDeps): Router {
       deps.db.rfqInvite.findMany({ where: { rfqId: { in: ids }, vendorId: scope.vendorId, declinedAt: { not: null } }, select: { rfqId: true } }),
     ]);
     const answered = new Set([...quoted, ...declined].map((r: any) => r.rfqId));
-    send(res, { openJobs, dueThisWeek, rfqsAwaitingQuote: ids.filter((id: string) => !answered.has(id)).length, quotesSubmitted });
+    send(res, { openJobs, dueThisWeek, rfqsAwaitingQuote: ids.filter((id: string) => !answered.has(id)).length, quotesSubmitted,
+      billsOutstanding: await outstandingSummary(deps.db, scope),
+    });
   });
 
   router.get("/jobs", async (req: VendorRequest, res) => {
@@ -271,6 +274,7 @@ export function createVendorPortalRouter(deps: VendorPortalDeps): Router {
   });
 
   addVendorRfqRoutes(router, deps, send);
+  addVendorBillRoutes(router, deps, send);
 
   return router;
 }
