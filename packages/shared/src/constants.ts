@@ -220,6 +220,8 @@ export const PERMISSION_KEY = {
    * MANAGE_ORDERS (staff order management) - a customer with only this key can create their
    * own order (no price, pending Sales review) but can't list/edit/delete anyone's orders. */
   PLACE_ORDER: "place_order",
+  /** Use vendor.zanf.org (the /vendor/* API). Only meaningful together with User.vendorId. */
+  USE_VENDOR_PORTAL: "use_vendor_portal",
   ...PERMISSION_KEY_FINANCE,
 } as const;
 export type PermissionKey = (typeof PERMISSION_KEY)[keyof typeof PERMISSION_KEY];

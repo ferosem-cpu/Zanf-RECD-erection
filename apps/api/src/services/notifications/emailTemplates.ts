@@ -123,6 +123,20 @@ export function renderEmail(templateKey: string, data: Record<string, unknown>):
     };
   }
 
+  if (templateKey === "vendor_invite") {
+    const vendorName = String(data.vendorName ?? "");
+    const loginUrl = String(data.loginUrl ?? "");
+    return {
+      subject: `${BRAND} — your vendor portal sign-in`,
+      text: `You have been invited to the Zan-F vendor portal for ${vendorName}.\n\nOpen ${loginUrl}\n\nEnter your e-mail address and we will send you a 6-digit sign-in code. No password is needed.`,
+      html: wrap(`
+        <p>You have been invited to the Zan-F vendor portal for <strong>${escapeHtml(vendorName)}</strong>.</p>
+        <p><a href="${escapeHtml(loginUrl)}">Open the vendor portal</a></p>
+        <p style="color: #6b7280; font-size: 13px;">Enter your e-mail address and we will send you a 6-digit sign-in code. No password is needed.</p>
+      `),
+    };
+  }
+
   const label = templateKey.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
   const rows = Object.entries(data)
     .map(([key, value]) => `<tr><td style="padding:2px 8px 2px 0;color:#6b7280;">${key}</td><td>${String(value)}</td></tr>`)

@@ -24,6 +24,7 @@ const ENGINEER_PERMS = [
   PERMISSION_KEY.ACT_ASSIGNED_COMPLAINTS,
   PERMISSION_KEY.ACT_ASSIGNED_WORK_ORDERS,
   PERMISSION_KEY.RECORD_VENDOR_INVOICE,
+  PERMISSION_KEY.USE_VENDOR_PORTAL,
 ] as string[];
 
 interface Actor {
@@ -31,9 +32,13 @@ interface Actor {
   permissions: string[];
   vendorId: string | null;
   customerId: string | null;
+  vendorStatus?: string;
 }
 
-export const ACTORS: Record<"staff" | "vendorA" | "vendorB" | "customer", Actor> = {
+export const ACTORS: Record<"staff" | "staffNoKeys" | "vendorA" | "vendorB" | "vendorArchived" | "internalEngineer" | "customer", Actor> = {
+  staffNoKeys: { roleKey: "sales", permissions: [PERMISSION_KEY.VIEW_SITE_STATUS], vendorId: null, customerId: null },
+  vendorArchived: { roleKey: "erection_engineer", permissions: ENGINEER_PERMS, vendorId: "vA", customerId: null, vendorStatus: "archived" },
+  internalEngineer: { roleKey: "erection_engineer", permissions: ENGINEER_PERMS, vendorId: null, customerId: null },
   staff: { roleKey: "owner_admin", permissions: Object.values(PERMISSION_KEY) as string[], vendorId: null, customerId: null },
   vendorA: { roleKey: "erection_engineer", permissions: ENGINEER_PERMS, vendorId: "vA", customerId: null },
   vendorB: { roleKey: "erection_engineer", permissions: ENGINEER_PERMS, vendorId: "vB", customerId: null },
@@ -51,7 +56,7 @@ export function fakeUsers(t: any, extra: Record<string, unknown> = {}) {
       if (!a) return null;
       return {
         id: where.id, isActive: true, vendorId: a.vendorId, customerId: a.customerId,
-        vendor: a.vendorId ? { status: "approved" } : null,
+        vendor: a.vendorId ? { status: a.vendorStatus ?? "approved" } : null,
         role: { key: a.roleKey, permissions: a.permissions.map((key) => ({ permission: { key } })) },
       };
     },

@@ -3,6 +3,7 @@ import bcrypt from "bcryptjs";
 import { randomInt } from "node:crypto";
 import { loginSchema, requestOtpSchema, verifyOtpSchema, googleLoginSchema, requestEmailOtpSchema, verifyEmailOtpSchema } from "@recd/shared";
 import { prisma } from "../lib/prisma";
+import { consumeOtp } from "../services/otpVerify";
 import { signToken } from "../lib/jwt";
 import { verifyGoogleIdToken } from "../lib/googleAuth";
 import { send as sendNotification } from "../services/notifications/notificationService";
@@ -200,21 +201,8 @@ authRouter.post("/customer/verify", authLimiter, async (req, res) => {
   if (!contact) return res.status(404).json({ error: "Contact not found" });
   if (!contact.isActive) return res.status(401).json({ error: "Account is inactive" });
 
-  const otp = await prisma.otpCode.findFirst({
-    where: {
-      userId: contact.id,
-      code,
-      consumedAt: null,
-      expiresAt: { gt: new Date() },
-    },
-    orderBy: { createdAt: "desc" },
-  });
-  if (!otp) return res.status(401).json({ error: "Invalid or expired OTP code" });
-
-  await prisma.otpCode.update({
-    where: { id: otp.id },
-    data: { consumedAt: new Date() },
-  });
+  // Single use, with a cap on wrong guesses (services/otpVerify.ts).
+  if (!(await consumeOtp(prisma, contact.id, String(code)))) return res.status(401).json({ error: "Invalid or expired OTP code" });
 
   // Customers never set a password (OTP-only login) - self-heal any stray mustChangePassword
   // flag (defaults true at the DB level; only explicitly cleared on the normal creation path)
@@ -301,13 +289,8 @@ authRouter.post("/otp/verify", authLimiter, async (req, res) => {
     return res.status(401).json({ error: "Invalid or expired code" });
   }
 
-  const otp = await prisma.otpCode.findFirst({
-    where: { userId: user.id, code: parsed.data.code, consumedAt: null, expiresAt: { gt: new Date() } },
-    orderBy: { createdAt: "desc" },
-  });
-  if (!otp) return res.status(401).json({ error: "Invalid or expired code" });
-
-  await prisma.otpCode.update({ where: { id: otp.id }, data: { consumedAt: new Date() } });
+  // Single use, with a cap on wrong guesses (services/otpVerify.ts).
+  if (!(await consumeOtp(prisma, user.id, parsed.data.code))) return res.status(401).json({ error: "Invalid or expired code" });
 
   // Same self-heal as /customer/verify - a customer signing in this way should never carry
   // a stray mustChangePassword flag, since they have no password to change.
@@ -389,13 +372,8 @@ authRouter.post("/email-otp/verify", authLimiter, async (req, res) => {
   const user = await findEmailOtpEligibleUser(parsed.data.email);
   if (!user) return res.status(401).json({ error: "Invalid or expired OTP code" });
 
-  const otp = await prisma.otpCode.findFirst({
-    where: { userId: user.id, code: parsed.data.code, consumedAt: null, expiresAt: { gt: new Date() } },
-    orderBy: { createdAt: "desc" },
-  });
-  if (!otp) return res.status(401).json({ error: "Invalid or expired OTP code" });
-
-  await prisma.otpCode.update({ where: { id: otp.id }, data: { consumedAt: new Date() } });
+  // Single use, with a cap on wrong guesses (services/otpVerify.ts).
+  if (!(await consumeOtp(prisma, user.id, parsed.data.code))) return res.status(401).json({ error: "Invalid or expired OTP code" });
 
   // Same self-heal as /customer/verify, but only for customers - a vendor engineer logging
   // in via this route still legitimately has a temp password to change, so their flag stays.

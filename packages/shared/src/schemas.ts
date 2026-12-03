@@ -315,6 +315,13 @@ export const updateSavedLineItemSchema = z.object({
   active: z.boolean().optional(),
 });
 
+/** Staff inviting a vendor user (POST /vendors/:id/users). */
+export const createVendorUserSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  email: normalizedEmail,
+  title: z.string().trim().max(80).optional(),
+});
+
 export const registerVendorSchema = z.object({
   name: z.string().min(1),
   contactName: z.string().min(1),

@@ -116,6 +116,7 @@ model User {
   agentPendingActionsCreated AgentPendingAction[] @relation("AgentPendingActionCreator")
   customerPurchaseOrdersRecorded CustomerPurchaseOrder[]        @relation("CustomerPurchaseOrderRecorder")
   customerPurchaseOrderAuditLogs CustomerPurchaseOrderAuditLog[] @relation("CustomerPurchaseOrderAuditActor")
+  workOrderEvents WorkOrderEvent[] @relation("WorkOrderEventActor")
 }
 
 model OtpCode {
@@ -126,6 +127,7 @@ model OtpCode {
   expiresAt DateTime
   consumedAt DateTime?
   createdAt DateTime @default(now())
+  failedAttempts Int @default(0)
 }
 
 // ---------------------------------------------------------------------------
@@ -188,6 +190,7 @@ model Vendor {
   members User[] @relation("VendorMembers")
   sites   Site[] @relation("VendorSites")
   suppliers Supplier[]
+  jobs WorkOrder[] @relation("VendorJobs")
 }
 
 model Product {
@@ -815,6 +818,16 @@ model WorkOrder {
   updatedAt       DateTime  @updatedAt
 
   products WorkOrderProduct[]
+
+  // Vendor portal (M1): a job given to an external vendor. vendorNotes are staff notes the vendor may read.
+  vendorId    String?
+  vendor      Vendor?          @relation("VendorJobs", fields: [vendorId], references: [id])
+  dueDate     DateTime?
+  vendorNotes String?
+  rfqId       String?
+  events      WorkOrderEvent[]
+
+  @@index([vendorId, status])
 }
 
 /// Which product(s) at the site this work order covers - a site's order can have more than
@@ -829,6 +842,22 @@ model WorkOrderProduct {
   createdAt   DateTime  @default(now())
 
   @@unique([workOrderId, productId])
+}
+
+/// Vendor portal (M1): what happened on a job. Internal to staff and the job's own vendor.
+model WorkOrderEvent {
+  id          String    @id @default(cuid())
+  workOrderId String
+  workOrder   WorkOrder @relation(fields: [workOrderId], references: [id], onDelete: Cascade)
+  actorUserId String
+  actor       User      @relation("WorkOrderEventActor", fields: [actorUserId], references: [id])
+  kind        String // status | note | photo
+  fromStatus  String?
+  toStatus    String?
+  note        String?
+  createdAt   DateTime  @default(now())
+
+  @@index([workOrderId, createdAt])
 }
 
 // ---------------------------------------------------------------------------
