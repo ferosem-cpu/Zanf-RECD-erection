@@ -60,13 +60,19 @@ Run `docs/sql/2026-12-03-vendor-portal-apply.sql` (all three + history rows, one
 orders would fail with 500 otherwise.
 
 ## Deploy and rollback
-1. Backup, apply SQL, read back.
-2. API: remote build (docs/PORTAL.md method) with `--skip-domain`; record the live deployment id first; check
-   `/health` 200, `/vendor/me` 401, `/rfqs` 401, three crons, region bom1; promote. Set the allow-list for testing.
-3. Merge to master (builds admin-web).
-4. Create Vercel project zan-vendor (settings: `apps/vendor-web/README.md`), then the domain and CNAME.
-Rollback: API alias to the recorded id; revert the merge for admin-web; zan-vendor instant rollback. The migrations
-are additive and stay.
+1. Back up. Dry-run the apply script once with its final `COMMIT` changed to `ROLLBACK` (the SQL has never run on
+   Postgres and production has drifted). Then apply it and run the read-back.
+2. Set `VENDOR_EMAIL_ALLOWLIST` on zan-app-api BEFORE building: env changes reach only new deployments.
+3. Merge locally with `git merge --no-ff` (a team member's commit; a Claude-authored HEAD was BLOCKED before). Do not
+   push master yet.
+4. API from that commit: remote build (docs/PORTAL.md) with `--skip-domain`; record the live deployment id first;
+   check `/health` 200, `/vendor/me` 401, `/rfqs` 401, three crons, region bom1; promote.
+5. Only then push master (builds admin-web, which calls the new routes).
+6. Vercel project zan-vendor (settings: `apps/vendor-web/README.md`). `NEXT_PUBLIC_API_URL` must be set before the
+   first build (it is baked into the bundle and the CSP). Add the Ignored Build Step only after the first
+   production deploy succeeds. Then the domain and CNAME.
+Rollback: API alias to the recorded id AND roll admin-web back with it (it needs the new routes); zan-vendor instant
+rollback. The migrations are additive and stay.
 
 ## Tests
 API: `vendorIsolation`, `vendorRfqIsolation` (actor x route matrix), `vendorProjection`, `vendorScope`, `vendorJobs`,

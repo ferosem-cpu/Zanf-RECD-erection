@@ -59,3 +59,39 @@ test("POST /auth/email-otp/verify enforces the cap for vendor users", async (t) 
   for (let i = 0; i < MAX_OTP_ATTEMPTS; i++) assert.equal((await verify("000000")).status, 401);
   assert.equal((await verify("123456")).status, 401);
 });
+
+// The same cap guards the two customer doors (phone code and order-number code).
+const customer = { id: "u1", name: "C", phone: "9000000001", isActive: true, customerId: "c1", vendorId: null, vendor: null, mustChangePassword: false, role: { key: "customer" } };
+let doorOffset = 0;
+const DOORS: [string, Record<string, unknown>][] = [
+  ["/auth/otp/verify", { phone: "9000000001" }],
+  ["/auth/customer/verify", { orderNumber: "TEST-1", phone: "9000000001" }],
+];
+
+for (const [path, body] of DOORS) {
+  test(`POST ${path}: a right code works once; after the cap it is dead`, async (t) => {
+    const before = process.env.PORTAL_ENABLED;
+    delete process.env.PORTAL_ENABLED;
+    t.after(() => { if (before !== undefined) process.env.PORTAL_ENABLED = before; });
+    // The auth rate limiter (10 per 15 minutes) is shared by this file: step past its window between rounds.
+    const realNow = Date.now.bind(Date);
+    let skip = (doorOffset += 60 * 60_000);
+    t.mock.method(Date, "now", () => realNow() + skip);
+    const freshWindow = () => { skip += 16 * 60_000; };
+    freshWindow();
+    replace(t, "user", { findUnique: async () => customer, findUniqueOrThrow: async () => customer });
+    replace(t, "order", { findUnique: async () => ({ orderNumber: "TEST-1", customer: { contacts: [customer] } }) });
+    const { authRouter } = await import("../src/routes/auth");
+    const call = await serveRouter(t, "/auth", authRouter);
+    const verify = (code: string) => call("anon", "POST", path, { ...body, code });
+
+    replace(t, "otpCode", store().db.otpCode);
+    assert.equal((await verify("123456")).status, 200);
+    assert.equal((await verify("123456")).status, 401, "single use");
+
+    freshWindow();
+    Object.defineProperty((await import("../src/lib/prisma")).prisma, "otpCode", { configurable: true, value: store().db.otpCode });
+    for (let i = 0; i < MAX_OTP_ATTEMPTS; i++) assert.equal((await verify("000000")).status, 401);
+    assert.equal((await verify("123456")).status, 401);
+  });
+}
