@@ -45,14 +45,15 @@ async function seedRoles() {
 }
 
 async function seedStages() {
-  const stages: Array<{ key: string; label: string; phase: SitcPhase; sequenceOrder: number }> = [
+  // Measuring, Measurement done and Structure completed are retired (active: false) - kept so history still reads.
+  const stages: Array<{ key: string; label: string; phase: SitcPhase; sequenceOrder: number; active?: boolean }> = [
     { key: STAGE_KEY.ORDER_RECEIVED, label: "Order received", phase: SitcPhase.SUPPLY, sequenceOrder: 1 },
     { key: STAGE_KEY.DISPATCHED, label: "Dispatched", phase: SitcPhase.SUPPLY, sequenceOrder: 2 },
     { key: STAGE_KEY.DELIVERED_UNLOADING, label: "Delivered / unloading", phase: SitcPhase.SUPPLY, sequenceOrder: 3 },
-    { key: STAGE_KEY.MEASURING, label: "Measuring", phase: SitcPhase.INSTALLATION, sequenceOrder: 4 },
-    { key: STAGE_KEY.MEASUREMENT_DONE, label: "Measurement done", phase: SitcPhase.INSTALLATION, sequenceOrder: 5 },
+    { key: STAGE_KEY.MEASURING, label: "Measuring", phase: SitcPhase.INSTALLATION, sequenceOrder: 4, active: false },
+    { key: STAGE_KEY.MEASUREMENT_DONE, label: "Measurement done", phase: SitcPhase.INSTALLATION, sequenceOrder: 5, active: false },
     { key: STAGE_KEY.STRUCTURE_BUILDING, label: "Building the structure", phase: SitcPhase.INSTALLATION, sequenceOrder: 6 },
-    { key: STAGE_KEY.STRUCTURE_COMPLETED, label: "Structure completed", phase: SitcPhase.INSTALLATION, sequenceOrder: 7 },
+    { key: STAGE_KEY.STRUCTURE_COMPLETED, label: "Structure completed", phase: SitcPhase.INSTALLATION, sequenceOrder: 7, active: false },
     { key: STAGE_KEY.INSTALLING, label: "Installing", phase: SitcPhase.INSTALLATION, sequenceOrder: 8 },
     { key: STAGE_KEY.TESTING, label: "Testing", phase: SitcPhase.TESTING, sequenceOrder: 9 },
     { key: STAGE_KEY.COMMISSIONING, label: "Commissioning", phase: SitcPhase.COMMISSIONING, sequenceOrder: 10 },
@@ -67,10 +68,11 @@ async function seedStages() {
 async function seedStatusOptions() {
   const options = [
     { key: STATUS_OPTION_KEY.PENDING, label: "Pending", sequenceOrder: 1 },
-    { key: STATUS_OPTION_KEY.POSTPONE_TO_TOMORROW, label: "Postpone to tomorrow", sequenceOrder: 2 },
-    { key: STATUS_OPTION_KEY.MATERIAL_NOT_ARRIVED, label: "Material not arrived (RECD unit)", sequenceOrder: 3 },
-    { key: STATUS_OPTION_KEY.AWAITING_SCAFFOLDING_MATERIALS, label: "Awaiting materials for the scaffolding", sequenceOrder: 4 },
-    { key: STATUS_OPTION_KEY.DONE, label: "Done", sequenceOrder: 5, requiresComment: false },
+    // Keys are kept from the original wording so history and integrations keep working; labels are what users see.
+    { key: STATUS_OPTION_KEY.POSTPONE_TO_TOMORROW, label: "Postpone to", sequenceOrder: 2 },
+    { key: STATUS_OPTION_KEY.MATERIAL_NOT_ARRIVED, label: "RECD not arrived", sequenceOrder: 3 },
+    { key: STATUS_OPTION_KEY.AWAITING_SCAFFOLDING_MATERIALS, label: "Cladding is pending", sequenceOrder: 4 },
+    { key: STATUS_OPTION_KEY.DONE, label: "Completed", sequenceOrder: 5, requiresComment: false },
   ];
   for (const o of options) {
     await prisma.statusOption.upsert({

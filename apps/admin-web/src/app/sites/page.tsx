@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "@/lib/apiClient";
+import { statusDisplayLabel } from "@recd/shared";
 import { DataTable, DataTableColumn } from "@/components/DataTable";
 
 interface SiteRow {
@@ -20,7 +21,7 @@ interface SiteRow {
     product: { name: string; model: string } | null;
     lineItems: { product: { name: string; model: string } }[];
   };
-  stageEvents: { statusOption: { label: string } }[];
+  stageEvents: { statusOption: { label: string }; postponedTo?: string | null }[];
 }
 
 /** All RECDs at this site's order - the base product plus any extra units added as
@@ -40,7 +41,8 @@ function isStuck(updatedAt: string) {
 }
 
 function updateStatus(s: SiteRow) {
-  return s.stageEvents[0]?.statusOption.label ?? "No updates yet";
+  const latest = s.stageEvents[0];
+  return latest ? statusDisplayLabel(latest.statusOption.label, latest.postponedTo) : "No updates yet";
 }
 
 function LastUpdate({ updatedAt }: { updatedAt: string }) {

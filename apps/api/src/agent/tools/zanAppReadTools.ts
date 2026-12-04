@@ -613,8 +613,9 @@ type LookupOption = { key: string; label: string };
  * StatusOption key whose label is "Done" (seed.ts); "completed"/"finished" mean the same. */
 export const UPDATE_STATUS_SYNONYMS: Record<string, string> = {
   completed: "done", complete: "done", finished: "done", "work done": "done",
-  postponed: "postpone_to_tomorrow", postpone: "postpone_to_tomorrow",
-  "material not arrived": "material_not_arrived", "awaiting materials": "awaiting_scaffolding_materials",
+  postponed: "postpone_to_tomorrow", postpone: "postpone_to_tomorrow", "postpone to tomorrow": "postpone_to_tomorrow",
+  "material not arrived": "material_not_arrived", "recd not arrived": "material_not_arrived", "unit not arrived": "material_not_arrived",
+  "awaiting materials": "awaiting_scaffolding_materials", cladding: "awaiting_scaffolding_materials", "cladding pending": "awaiting_scaffolding_materials",
 };
 export const STAGE_SYNONYMS: Record<string, string> = {
   "sign off": "customer_signoff", signoff: "customer_signoff", "signed off": "customer_signoff",

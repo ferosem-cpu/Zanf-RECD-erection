@@ -116,6 +116,8 @@ export const createStageEventSchema = z.object({
   photoUrl: z.string().url().optional(),
   /** Explicitly reopen a stage that is already Done (or move the site back to an earlier stage). */
   reopen: z.boolean().optional(),
+  /** Status "Postpone to" only: the new date, YYYY-MM-DD (defaults to tomorrow when omitted). */
+  postponedTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD").optional(),
 });
 
 /** Spoken languages the voice status button expects (always auto-detected; anything else is stored as "other"). */
@@ -132,6 +134,8 @@ export const confirmVoiceStatusSchema = z.object({
   voiceToken: z.string().max(40_000),
   /** Explicitly reopen a stage that is already Done (or move the site back to an earlier stage). */
   reopen: z.boolean().optional(),
+  /** Status "Postpone to" only: the new date, YYYY-MM-DD (defaults to tomorrow when omitted). */
+  postponedTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD").optional(),
 });
 
 export const confirmExhaustHookupSchema = z.object({

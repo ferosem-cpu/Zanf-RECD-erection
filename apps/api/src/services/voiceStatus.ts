@@ -26,7 +26,7 @@ export function audioType(contentType: string | undefined): { mimeType: string; 
 }
 
 export interface Lookup { id: string; key: string; label: string }
-export interface StageLookup extends Lookup { sequenceOrder: number }
+export interface StageLookup extends Lookup { sequenceOrder: number; active?: boolean }
 
 export const VOICE_UNAVAILABLE = "Voice transcription is not available right now. Please type the update.";
 export const VOICE_NOT_UNDERSTOOD = "The recording could not be processed. Record again, under half a minute, or type the update.";
@@ -114,15 +114,16 @@ export function matchStageStatus(english: string): { stageKey: string | null; st
   const one = <T>(rules: [RegExp, T][]) => { const hits = rules.filter(([re]) => re.test(t)); return hits.length === 1 ? hits[0][1] : null; };
   const done = "(is |are |was |were |has been |have been )?(fully |completely )?(done|completed|finished)\\b";
   const stageKey = one<string>([
-    [new RegExp("\\bmeasurements? (work )?" + done), STAGE_KEY.MEASUREMENT_DONE],
-    [new RegExp("\\bstructure (work )?" + done), STAGE_KEY.STRUCTURE_COMPLETED],
+    // Measuring stages and "Structure completed" are retired (Dec 2026): structure work is one stage.
+    [new RegExp("\\bstructure (work )?" + done), STAGE_KEY.STRUCTURE_BUILDING],
     [/\b(started|doing) (the )?installation\b|\binstallation (work )?(is )?(going on|in progress|has started|started)\b/, STAGE_KEY.INSTALLING],
     [/\b(started|doing) (the )?testing\b|\btesting (is )?(going on|in progress|has started|started)\b/, STAGE_KEY.TESTING],
   ]);
-  const scaffold = /\b(waiting|awaiting)\b[^.]{0,40}\bscaffold|\bscaffold\w*[^.]{0,30}\bnot (yet )?(arrived|come|received)/.test(t);
-  const statusKey = scaffold
+  // Key awaiting_scaffolding_materials is shown as "Cladding is pending" (Dec 2026).
+  const cladding = /\bcladding\b[^.]{0,30}\b(pending|remaining|not (yet )?(done|started|finished|completed))\b|\b(pending|remaining)\b[^.]{0,20}\bcladding\b/.test(t);
+  const statusKey = cladding
     ? STATUS_OPTION_KEY.AWAITING_SCAFFOLDING_MATERIALS
-    : /\bpostpon\w*[^.]{0,30}\btomorrow\b/.test(t) ? STATUS_OPTION_KEY.POSTPONE_TO_TOMORROW
+    : /\bpostpon\w*/.test(t) ? STATUS_OPTION_KEY.POSTPONE_TO_TOMORROW
     : /\b(unit|recd|material)s?\b[^.]{0,25}\bnot (yet )?(arrived|come|received)/.test(t) ? STATUS_OPTION_KEY.MATERIAL_NOT_ARRIVED
     : /\b(pending|remaining)\b/.test(t) ? STATUS_OPTION_KEY.PENDING
     : /\b(work|job) (is |has been )?(fully |completely )?(done|completed|finished)\b/.test(t) ? STATUS_OPTION_KEY.DONE
@@ -137,7 +138,7 @@ const NEVER_SUGGESTED: string[] = [STAGE_KEY.COMMISSIONED, STAGE_KEY.CUSTOMER_SI
 export function suggestFields(result: { stageKey: string | null; statusKey: string | null }, stages: StageLookup[], statuses: Lookup[], currentStageId: string) {
   const current = stages.find((s) => s.id === currentStageId);
   const stage = stages.find((s) => s.key === result.stageKey);
-  const stageOk = stage && !NEVER_SUGGESTED.includes(stage.key) && (!current || stage.sequenceOrder >= current.sequenceOrder);
+  const stageOk = stage && stage.active !== false && !NEVER_SUGGESTED.includes(stage.key) && (!current || stage.sequenceOrder >= current.sequenceOrder);
   return {
     stageDefinitionId: stageOk ? stage.id : null,
     statusOptionId: statuses.find((s) => s.key === result.statusKey)?.id ?? null,

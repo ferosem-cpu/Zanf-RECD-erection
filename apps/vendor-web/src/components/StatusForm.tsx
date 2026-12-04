@@ -6,9 +6,11 @@ import { preparePhoto } from "@/lib/images";
 import { confirmBody, type FormFields, type VoiceDraft } from "@/lib/voiceStatus";
 import { useApi } from "@/components/ui";
 import { VoiceStatus } from "@/components/VoiceStatus";
+import { POSTPONE_STATUS_KEY, todayInIndia, tomorrowInIndia } from "@recd/shared";
 
 interface Option {
   id: string;
+  key?: string;
   label: string;
 }
 
@@ -26,6 +28,8 @@ export function StatusForm({ siteId, jobId, onPosted }: { siteId: string; jobId:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [postponedTo, setPostponedTo] = useState(() => tomorrowInIndia());
+  const isPostpone = statuses.find((s) => s.id === form.statusId)?.key === POSTPONE_STATUS_KEY;
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -42,7 +46,7 @@ export function StatusForm({ siteId, jobId, onPosted }: { siteId: string; jobId:
           { method: "POST", raw: blob, contentType: blob.type },
         )).id;
       }
-      const extra = reopen ? { reopen: true } : {};
+      const extra = { ...(reopen ? { reopen: true } : {}), ...(isPostpone ? { postponedTo } : {}) };
       const event = draft
         ? await client.api<{ id: string }>(`/sites/${siteId}/voice-status`, { method: "POST", body: { ...confirmBody(form, draft), ...extra } })
         : await client.api<{ id: string }>(`/sites/${siteId}/stage-events`, {
@@ -58,6 +62,7 @@ export function StatusForm({ siteId, jobId, onPosted }: { siteId: string; jobId:
       setPhoto(null);
       setReopen(false);
       setReopenAsked(false);
+      setPostponedTo(tomorrowInIndia());
       setMessage(linked ? "Status posted." : "Status posted. The photo is saved on the job but could not be attached to the update.");
       onPosted();
     } catch (err) {
@@ -91,6 +96,12 @@ export function StatusForm({ siteId, jobId, onPosted }: { siteId: string; jobId:
       />
       {select("Stage", form.stageId, stages, (stageId) => setForm({ ...form, stageId }))}
       {select("Status", form.statusId, statuses, (statusId) => setForm({ ...form, statusId }))}
+      {isPostpone && (
+        <label className="block">
+          <span className="label">Postpone to (date)</span>
+          <input type="date" required min={todayInIndia()} className="input" value={postponedTo} onChange={(e) => setPostponedTo(e.target.value)} />
+        </label>
+      )}
       <label className="block">
         <span className="label">Comment</span>
         <textarea required rows={3} className="input" value={form.comment} onChange={(e) => setForm({ ...form, comment: e.target.value })} />

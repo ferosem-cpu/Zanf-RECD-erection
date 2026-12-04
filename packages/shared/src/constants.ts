@@ -39,6 +39,29 @@ export const STATUS_OPTION_KEY = {
 } as const;
 export type StatusOptionKey = (typeof STATUS_OPTION_KEY)[keyof typeof STATUS_OPTION_KEY];
 
+/** The status that carries a date ("Postpone to"). Key kept from the old "Postpone to tomorrow" wording. */
+export const POSTPONE_STATUS_KEY = STATUS_OPTION_KEY.POSTPONE_TO_TOMORROW;
+
+/** "Postpone to" + its date reads "Postpone to 12 Dec 2026"; every other status is just its label. */
+export function statusDisplayLabel(label: string, postponedTo?: string | Date | null): string {
+  if (!postponedTo) return label;
+  const d = typeof postponedTo === "string" ? new Date(postponedTo.slice(0, 10) + "T00:00:00Z") : postponedTo;
+  if (Number.isNaN(d.getTime())) return label;
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${label} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
+/** Tomorrow's date in India (YYYY-MM-DD) - the default when "Postpone to" is chosen without a date. */
+export function tomorrowInIndia(now: Date = new Date()): string {
+  const ist = new Date(now.getTime() + 5.5 * 3600_000 + 24 * 3600_000);
+  return ist.toISOString().slice(0, 10);
+}
+
+/** Today's date in India (YYYY-MM-DD). */
+export function todayInIndia(now: Date = new Date()): string {
+  return new Date(now.getTime() + 5.5 * 3600_000).toISOString().slice(0, 10);
+}
+
 export const PHOTO_CHECKPOINT_KEY = {
   BEFORE_INSTALLATION: "before_installation",
   MEASURING: "measuring",

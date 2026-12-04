@@ -6,8 +6,9 @@
  * in agentConversations.ts), which reuses the same logic as the real REST create-route.
  */
 import { Prisma } from "@prisma/client";
-import { PERMISSION_KEY, PAYMENT_METHOD, INVOICE_DOC_TYPE, COMPLAINT_CATEGORY, DEFAULT_PO_SHIP_TO_ADDRESS, DEFAULT_PO_PLACE_OF_SUPPLY } from "@recd/shared";
+import { PERMISSION_KEY, PAYMENT_METHOD, INVOICE_DOC_TYPE, COMPLAINT_CATEGORY, DEFAULT_PO_SHIP_TO_ADDRESS, DEFAULT_PO_PLACE_OF_SUPPLY, statusDisplayLabel } from "@recd/shared";
 import { prisma } from "../../lib/prisma";
+import { resolvePostponedTo } from "../../services/siteStage";
 import { computeDocumentTotals } from "../../services/taxCalc";
 import { poTaxStates } from "../../lib/purchaseOrderTax";
 import { assertOwnSite } from "../../routes/complaints";
@@ -841,11 +842,13 @@ const createSiteStatusUpdateTool: AgentTool = {
     "and moves the site's current stage to it - reuse the site's own current stage key (from " +
     "search_orders_and_sites/get_document_detail) to log a note without moving it forward, or " +
     "give the next stage key once that step has actually been reached; in sequence: " +
-    "order_received, dispatched, delivered_unloading, measuring, measurement_done, " +
-    "structure_building, structure_completed, installing, testing, commissioning, " +
-    "commissioned, customer_signoff. statusKey flags why/how; common keys: pending (default - " +
-    "general progress note, no stage change implied), done (a step just completed), " +
-    "postpone_to_tomorrow, material_not_arrived, awaiting_scaffolding_materials. Both lists are " +
+    "order_received, dispatched, delivered_unloading, structure_building (the whole structure " +
+    "stage, 'Building the structure'), installing, testing, commissioning, commissioned, " +
+    "customer_signoff (measuring, measurement_done and structure_completed are retired - never " +
+    "use them). statusKey flags why/how; keys (label shown to users): pending (Pending - default, " +
+    "general progress note), done (Completed - a step just completed), postpone_to_tomorrow " +
+    "(Postpone to - give postponedTo, the date the work moves to), material_not_arrived (RECD not " +
+    "arrived), awaiting_scaffolding_materials (Cladding is pending). Both lists are " +
     "admin-editable - if either key is rejected, the error names the current valid set, relay " +
     "it to the user rather than guessing again. This does NOT post the update immediately - it " +
     "prepares it and shows the user a confirm card in the chat; only THEY can approve it by " +
@@ -862,6 +865,10 @@ const createSiteStatusUpdateTool: AgentTool = {
       statusKey: {
         type: "string",
         description: "Status flag for this update, e.g. 'pending', 'done', 'postpone_to_tomorrow'.",
+      },
+      postponedTo: {
+        type: "string",
+        description: "Only with statusKey 'postpone_to_tomorrow' (Postpone to): the new date, YYYY-MM-DD, today or later. Omitted = tomorrow.",
       },
       comment: { type: "string", description: "The free-text note itself, e.g. 'Civil work completed, team visiting for installation tomorrow.'" },
     },
@@ -893,9 +900,9 @@ const createSiteStatusUpdateTool: AgentTool = {
       prisma.stageDefinition.findUnique({ where: { key: stageKey } }),
       prisma.statusOption.findUnique({ where: { domain_key: { domain: "site_stage", key: statusKey } } }),
     ]);
-    if (!stage) {
-      const valid = await prisma.stageDefinition.findMany({ orderBy: { sequenceOrder: "asc" }, select: { key: true, label: true } });
-      return { error: `Unknown stageKey "${stageKey}". Valid stages: ${valid.map((s) => `${s.key} (${s.label})`).join(", ")}` };
+    if (!stage || (!stage.active && stage.id !== site.currentStageId)) {
+      const valid = await prisma.stageDefinition.findMany({ where: { active: true }, orderBy: { sequenceOrder: "asc" }, select: { key: true, label: true } });
+      return { error: `${stage ? "Retired" : "Unknown"} stageKey "${stageKey}". Valid stages: ${valid.map((s) => `${s.key} (${s.label})`).join(", ")}` };
     }
     if (!status) {
       const valid = await prisma.statusOption.findMany({
@@ -906,11 +913,14 @@ const createSiteStatusUpdateTool: AgentTool = {
       return { error: `Unknown statusKey "${statusKey}". Valid statuses: ${valid.map((s) => `${s.key} (${s.label})`).join(", ")}` };
     }
 
+    const postpone = resolvePostponedTo(status.key, typeof input.postponedTo === "string" ? input.postponedTo.trim() : undefined);
+    if (!postpone.ok) return { error: postpone.error };
+
     const preview = {
       ...sitePreviewFields(site),
       orderNumber: site.order.orderNumber,
       stage: stage.label,
-      status: status.label,
+      status: statusDisplayLabel(status.label, postpone.date),
       comment,
     };
 
@@ -918,7 +928,7 @@ const createSiteStatusUpdateTool: AgentTool = {
       data: {
         conversationId: auth.conversationId,
         toolName: "create_site_status_update",
-        input: { siteId, stageDefinitionId: stage.id, statusOptionId: status.id, comment },
+        input: { siteId, stageDefinitionId: stage.id, statusOptionId: status.id, comment, ...(postpone.date ? { postponedTo: postpone.date } : {}) },
         preview,
         createdById: auth.userId,
       },

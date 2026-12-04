@@ -9,7 +9,7 @@ const base = { archived: false, targetSeq: 11, currentSeq: 11, latestStatusForSt
 test("a Pending note on a Done stage is refused (the 'reverts next day' bug)", () => {
   const d = decideStageEvent(base);
   assert.equal(d.ok, false);
-  if (!d.ok) { assert.equal(d.status, 409); assert.equal(d.code, "stage_already_done"); assert.match(d.error, /already Done/); }
+  if (!d.ok) { assert.equal(d.status, 409); assert.equal(d.code, "stage_already_done"); assert.match(d.error, /already Completed/); }
 });
 
 test("a Done note on a Done stage is allowed and keeps the stage", () => {

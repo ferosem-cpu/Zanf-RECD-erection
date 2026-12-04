@@ -18,7 +18,11 @@ const stages = [
   { id: "st-install", key: "installing", label: "Installing", sequenceOrder: 8 },
   { id: "st-done", key: "commissioned", label: "Commissioned", sequenceOrder: 11 },
 ];
-const statuses = [{ id: "so-pending", key: "pending", label: "Pending" }, { id: "so-done", key: "done", label: "Done" }];
+const statuses = [
+  { id: "so-pending", key: "pending", label: "Pending" },
+  { id: "so-cladding", key: "awaiting_scaffolding_materials", label: "Cladding is pending" },
+  { id: "so-done", key: "done", label: "Completed" },
+];
 
 // ---- fakes: the flow records what it was sent; reply() plays the Activepieces callback ----
 let sent: FlowRequest[];
@@ -133,7 +137,7 @@ test("transcribe hands the audio to the flow and answers a job id; the poll is p
   assert.equal(j.language, "ta");
   assert.equal(j.nativeText, TAMIL);
   assert.equal(j.english, "The pipe is fixed, cladding is pending.");
-  assert.deepEqual(j.suggestion, { stageDefinitionId: null, statusOptionId: "so-pending" });
+  assert.deepEqual(j.suggestion, { stageDefinitionId: null, statusOptionId: "so-cladding" });
   assert.equal(files.size + saved.length + notified, 0);
 });
 
@@ -273,18 +277,26 @@ test("the second Sarvam key's answer is used when the first was refused", () => 
 
 test("phrase matching is conservative; suggestions are never backwards and never commissioned/sign-off", () => {
   const m = matchStageStatus;
-  assert.deepEqual(m("The pipe has been fitted, but the cladding work is still pending."), { stageKey: null, statusKey: "pending" });
-  assert.deepEqual(m("Measurement is done."), { stageKey: "measurement_done", statusKey: null });
+  // awaiting_scaffolding_materials is labelled "Cladding is pending" (Dec 2026).
+  assert.deepEqual(m("The pipe has been fitted, but the cladding work is still pending."), { stageKey: null, statusKey: "awaiting_scaffolding_materials" });
+  assert.deepEqual(m("The pipe has been fitted, but some work is still pending."), { stageKey: null, statusKey: "pending" });
+  // Measuring stages are retired: no stage suggestion.
+  assert.deepEqual(m("Measurement is done."), { stageKey: null, statusKey: null });
   assert.deepEqual(m("Measurement is not done."), { stageKey: null, statusKey: null });
-  assert.deepEqual(m("The structure has been completed. The work is completed."), { stageKey: "structure_completed", statusKey: "done" });
+  // "Structure completed" is retired: structure work is the one "Building the structure" stage.
+  assert.deepEqual(m("The structure has been completed. The work is completed."), { stageKey: "structure_building", statusKey: "done" });
   assert.equal(m("The RECD unit has not arrived yet.").statusKey, "material_not_arrived");
-  assert.equal(m("We are waiting for the scaffolding material.").statusKey, "awaiting_scaffolding_materials");
+  assert.equal(m("Cladding is pending.").statusKey, "awaiting_scaffolding_materials");
   assert.equal(m("Work is postponed to tomorrow.").statusKey, "postpone_to_tomorrow");
+  assert.equal(m("Work is postponed to Monday.").statusKey, "postpone_to_tomorrow");
   assert.deepEqual(m("Commissioning is completed."), { stageKey: null, statusKey: null });
   const s = (stageKey: string | null, current = "st-measure") => suggestFields({ stageKey, statusKey: null }, stages, statuses, current).stageDefinitionId;
   assert.equal(s("installing"), "st-install");
   assert.equal(s("measuring", "st-install"), null);
   assert.equal(s("commissioned"), null);
+  // A retired stage is never pre-selected.
+  const retired = stages.map((st) => (st.key === "installing" ? { ...st, active: false } : st));
+  assert.equal(suggestFields({ stageKey: "installing", statusKey: null }, retired, statuses, "st-measure").stageDefinitionId, null);
   assert.equal(audioType("video/mp4"), null);
 });
 

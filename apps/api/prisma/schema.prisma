@@ -498,6 +498,8 @@ model StageDefinition {
   label         String
   phase         SitcPhase
   sequenceOrder Int
+  /// false = retired: kept for history and for sites already at it, but no longer offered in pickers.
+  active        Boolean   @default(true)
   createdAt     DateTime  @default(now())
 
   sites       Site[]
@@ -530,6 +532,8 @@ model SiteStageEvent {
   statusOption      StatusOption    @relation(fields: [statusOptionId], references: [id])
   comment           String
   photoUrl          String?
+  /// Set only for status "Postpone to": the date the work moves to.
+  postponedTo       DateTime?       @db.Date
   createdById       String
   createdBy         User            @relation(fields: [createdById], references: [id])
   createdAt         DateTime        @default(now())

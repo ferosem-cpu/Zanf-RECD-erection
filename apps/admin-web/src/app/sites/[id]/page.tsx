@@ -12,6 +12,7 @@ import { latestStatusIdForStage, latestStatusKeyForStage, reopenReason } from "@
 import VoiceStatus from "@/components/VoiceStatus";
 import VoiceNoteInfo, { type VoiceNote } from "@/components/VoiceNoteInfo";
 import { confirmBody, type VoiceDraft } from "@/lib/voiceStatus";
+import { POSTPONE_STATUS_KEY, statusDisplayLabel, todayInIndia, tomorrowInIndia } from "@recd/shared";
 
 interface Lookup {
   id: string;
@@ -85,6 +86,7 @@ interface SiteDetail {
     createdAt: string;
     stageDefinition: { id: string; label: string };
     statusOption: { id: string; key: string; label: string };
+    postponedTo?: string | null;
     createdBy: { name: string };
   }>;
   photos: Array<{ id: string; photoUrl: string; checkpoint: { label: string }; uploadedAt: string }>;
@@ -143,6 +145,8 @@ export default function SiteDetailPage() {
   const [statusId, setStatusId] = useState("");
   const [comment, setComment] = useState("");
   const [reopen, setReopen] = useState(false);
+  // Only used when the status is "Postpone to".
+  const [postponedTo, setPostponedTo] = useState(() => tomorrowInIndia());
   const formInitialised = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [archiving, setArchiving] = useState(false);
@@ -258,22 +262,25 @@ export default function SiteDetailPage() {
     e.preventDefault();
     setSubmitting(true);
     setError(null);
+    const isPostpone = statusOptions.find((o) => o.id === statusId)?.key === POSTPONE_STATUS_KEY;
+    const extra = { ...(reopen ? { reopen: true } : {}), ...(isPostpone ? { postponedTo } : {}) };
     try {
       if (voiceDraft) {
         await api(`/sites/${id}/voice-status`, {
           method: "POST",
-          body: JSON.stringify({ ...confirmBody({ stageId, statusId, comment }, voiceDraft), ...(reopen ? { reopen: true } : {}) }),
+          body: JSON.stringify({ ...confirmBody({ stageId, statusId, comment }, voiceDraft), ...extra }),
           timeoutMs: 90_000,
         });
         setVoiceDraft(null);
       } else {
         await api(`/sites/${id}/stage-events`, {
           method: "POST",
-          body: JSON.stringify({ stageDefinitionId: stageId, statusOptionId: statusId, comment, ...(reopen ? { reopen: true } : {}) }),
+          body: JSON.stringify({ stageDefinitionId: stageId, statusOptionId: statusId, comment, ...extra }),
         });
       }
       setComment("");
       setReopen(false);
+      setPostponedTo(tomorrowInIndia());
       flash("Update posted.");
       const fresh = await load();
       if (fresh) setStatusId(latestStatusIdForStage(fresh.stageEvents, stageId));
@@ -546,7 +553,12 @@ export default function SiteDetailPage() {
   if (error && !site) return <p className="text-sm text-red-600">{error}</p>;
   if (!site) return <p className="text-sm text-gray-500">Loading...</p>;
 
-  const selectedStage = stages.find((st) => st.id === stageId);
+  // Retired stages are not offered, except the one this site is still sitting at.
+  const stageChoices = stages.some((st) => st.id === site.currentStage.id)
+    ? stages
+    : [...stages, { key: "", ...site.currentStage }].sort((a, b) => (a.sequenceOrder ?? 0) - (b.sequenceOrder ?? 0));
+  const isPostponeSelected = statusOptions.find((o) => o.id === statusId)?.key === POSTPONE_STATUS_KEY;
+  const selectedStage = stageChoices.find((st) => st.id === stageId);
   const reason = reopenReason({
     latestKeyForStage: latestStatusKeyForStage(site.stageEvents, stageId),
     newStatusKey: statusOptions.find((o) => o.id === statusId)?.key ?? null,
@@ -1045,7 +1057,7 @@ export default function SiteDetailPage() {
                   value={stageId}
                   onChange={(e) => chooseStage(e.target.value)}
                 >
-                  {stages.map((s) => (
+                  {stageChoices.map((s) => (
                     <option key={s.id} value={s.id}>{s.label}</option>
                   ))}
                 </select>
@@ -1065,6 +1077,19 @@ export default function SiteDetailPage() {
                 </select>
               </div>
             </div>
+            {isPostponeSelected && (
+              <div>
+                <label className="block text-xs text-gray-500 mb-1">Postpone to (date)</label>
+                <input
+                  type="date"
+                  required
+                  min={todayInIndia()}
+                  className="w-full sm:w-56 rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                  value={postponedTo}
+                  onChange={(e) => setPostponedTo(e.target.value)}
+                />
+              </div>
+            )}
             <div>
               <label className="block text-xs text-gray-500 mb-1">Comment</label>
               <textarea
@@ -1080,7 +1105,7 @@ export default function SiteDetailPage() {
               <label className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
                 <input type="checkbox" className="mt-0.5" checked={reopen} onChange={(e) => setReopen(e.target.checked)} />
                 <span>
-                  This stage is already <b>Done</b>. To just add a note, choose status Done. Tick here only if the work
+                  This stage is already <b>Completed</b>. To just add a note, choose status Completed. Tick here only if the work
                   really is not finished - this reopens the stage.
                 </span>
               </label>
@@ -1096,7 +1121,7 @@ export default function SiteDetailPage() {
             )}
             <button
               type="submit"
-              disabled={submitting || !statusId || (reason === "reopens_done" && !reopen) || !!site.archivedAt}
+              disabled={submitting || !statusId || (isPostponeSelected && !postponedTo) || (reason === "reopens_done" && !reopen) || !!site.archivedAt}
               className="btn-primary px-4 py-2 text-sm"
             >
               {submitting ? "Posting…" : voiceDraft ? "Confirm and post" : "Post update"}
@@ -1172,7 +1197,7 @@ export default function SiteDetailPage() {
           {site.stageEvents.map((e) => (
             <li key={e.id} className="rounded-lg border border-gray-200 bg-white p-3 text-sm">
               <div className="font-medium">
-                {e.stageDefinition.label} - {e.statusOption.label}
+                {e.stageDefinition.label} - {statusDisplayLabel(e.statusOption.label, e.postponedTo)}
               </div>
               <div className="text-gray-600">{e.comment}</div>
               {voiceNotes.filter((n) => n.stageEventId === e.id).map((n) => <VoiceNoteInfo key={n.id} siteId={site.id} note={n} onError={setError} />)}
