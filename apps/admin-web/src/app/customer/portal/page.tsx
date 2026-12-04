@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "@/components/AuthContext";
 import { api } from "@/lib/apiClient";
+import { statusDisplayLabel } from "@recd/shared";
 
 interface StageDefinition {
   id: string;
@@ -16,6 +17,7 @@ interface SiteStageEvent {
   id: string;
   stageDefinition: StageDefinition;
   statusOption: { label: string };
+  postponedTo?: string | null;
   comment: string;
   createdAt: string;
   createdBy: { name: string };
@@ -578,7 +580,7 @@ export default function CustomerPortalPage() {
                       <p className="text-sm font-semibold text-gray-900">{ev.stageDefinition.label}</p>
                       <span className="text-[10px] text-gray-400">{new Date(ev.createdAt).toLocaleString()}</span>
                     </div>
-                    <p className="text-xs text-emerald-700 font-medium mt-1">Status: {ev.statusOption.label}</p>
+                    <p className="text-xs text-emerald-700 font-medium mt-1">Status: {statusDisplayLabel(ev.statusOption.label, ev.postponedTo)}</p>
                     {ev.comment && (
                       <p className="text-xs text-gray-500 bg-gray-50 rounded-lg p-2.5 mt-2 italic border border-gray-100">
                         "{ev.comment}"

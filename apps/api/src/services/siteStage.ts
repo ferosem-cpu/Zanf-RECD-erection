@@ -17,6 +17,7 @@
  * posted at the same moment cannot both pass the check on stale data.
  */
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { POSTPONE_STATUS_KEY, todayInIndia, tomorrowInIndia } from "@recd/shared";
 
 export const DONE_STATUS_KEY = "done";
 
@@ -28,6 +29,8 @@ export interface StageEventInput {
   photoUrl?: string | null;
   userId: string;
   reopen?: boolean;
+  /** "Postpone to" only, YYYY-MM-DD. Omitted = tomorrow (India). Ignored for every other status. */
+  postponedTo?: string | null;
   /** Spoken note, written in the same transaction as the stage event. */
   voice?: {
     language: string;
@@ -61,11 +64,28 @@ export function decideStageEvent(args: {
       ok: false,
       status: 409,
       code: "stage_already_done",
-      error: `"${args.stageLabel}" is already Done. Choose status Done to add a note, or tick "Reopen this stage" if it really is not finished.`,
+      error: `"${args.stageLabel}" is already Completed. Choose status Completed to add a note, or tick "Reopen this stage" if it really is not finished.`,
     };
   }
   const moveCurrentStage = args.targetSeq >= args.currentSeq || args.reopen;
   return { ok: true, moveCurrentStage };
+}
+
+/** Pure, unit tested: the date stored with an update. Only "Postpone to" has one; it can't be in the past. */
+export function resolvePostponedTo(
+  statusKey: string,
+  requested: string | null | undefined,
+  now: Date = new Date(),
+): { ok: true; date: string | null } | { ok: false; status: 400; code: string; error: string } {
+  if (statusKey !== POSTPONE_STATUS_KEY) return { ok: true, date: null };
+  const date = requested || tomorrowInIndia(now);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(new Date(date + "T00:00:00Z").getTime())) {
+    return { ok: false, status: 400, code: "bad_postpone_date", error: "Choose a valid date to postpone to." };
+  }
+  if (date < todayInIndia(now)) {
+    return { ok: false, status: 400, code: "bad_postpone_date", error: "The postpone date can't be in the past." };
+  }
+  return { ok: true, date };
 }
 
 type Tx = Prisma.TransactionClient;
@@ -76,12 +96,12 @@ export async function recordStageEvent(db: PrismaClient, input: StageEventInput)
     await tx.$queryRaw`SELECT id FROM "Site" WHERE id = ${input.siteId} FOR UPDATE`;
     const site = await tx.site.findUnique({
       where: { id: input.siteId },
-      select: { id: true, archivedAt: true, currentStage: { select: { sequenceOrder: true } } },
+      select: { id: true, archivedAt: true, currentStageId: true, currentStage: { select: { sequenceOrder: true } } },
     });
     if (!site) return { ok: false as const, status: 404 as const, code: "not_found", error: "Site not found" };
 
     const [stage, statusOption, latest] = await Promise.all([
-      tx.stageDefinition.findUnique({ where: { id: input.stageDefinitionId }, select: { id: true, label: true, sequenceOrder: true } }),
+      tx.stageDefinition.findUnique({ where: { id: input.stageDefinitionId }, select: { id: true, label: true, sequenceOrder: true, active: true } }),
       tx.statusOption.findUnique({ where: { id: input.statusOptionId }, select: { id: true, key: true } }),
       tx.siteStageEvent.findFirst({
         where: { siteId: input.siteId, stageDefinitionId: input.stageDefinitionId },
@@ -91,6 +111,12 @@ export async function recordStageEvent(db: PrismaClient, input: StageEventInput)
     ]);
     if (!stage) return { ok: false as const, status: 400 as const, code: "bad_stage", error: "Unknown stage" };
     if (!statusOption) return { ok: false as const, status: 400 as const, code: "bad_status", error: "Unknown status" };
+    // Retired stages take no new updates, except a note on a site that is still sitting at one.
+    if (stage.active === false && stage.id !== site.currentStageId) {
+      return { ok: false as const, status: 400 as const, code: "stage_retired", error: `"${stage.label}" is no longer used. Choose another stage.` };
+    }
+    const postpone = resolvePostponedTo(statusOption.key, input.postponedTo);
+    if (!postpone.ok) return postpone;
 
     const decision = decideStageEvent({
       archived: site.archivedAt != null,
@@ -110,6 +136,7 @@ export async function recordStageEvent(db: PrismaClient, input: StageEventInput)
         statusOptionId: statusOption.id,
         comment: input.comment,
         photoUrl: input.photoUrl ?? undefined,
+        postponedTo: postpone.date ? new Date(postpone.date + "T00:00:00Z") : null,
         createdById: input.userId,
       },
       include: { stageDefinition: true, statusOption: true },

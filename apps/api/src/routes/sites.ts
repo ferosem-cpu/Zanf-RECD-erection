@@ -251,6 +251,7 @@ sitesRouter.post(
       photoUrl: parsed.data.photoUrl,
       userId: req.auth!.userId,
       reopen: parsed.data.reopen,
+      postponedTo: parsed.data.postponedTo,
     });
     if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code });
     const event = result.event;

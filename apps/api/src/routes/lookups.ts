@@ -12,8 +12,10 @@ import { PAYMENT_METHOD, EXPENSE_CATEGORY_KEY, WORK_ORDER_TASK_TYPE } from "@rec
 export const lookupsRouter = Router();
 lookupsRouter.use(authenticate);
 
-lookupsRouter.get("/stages", async (_req, res) => {
-  const stages = await prisma.stageDefinition.findMany({ orderBy: { sequenceOrder: "asc" } });
+// Retired stages (active = false) are left out of pickers; ?all=1 returns them too (history views).
+lookupsRouter.get("/stages", async (req, res) => {
+  const all = req.query.all === "1" || req.query.all === "true";
+  const stages = await prisma.stageDefinition.findMany({ where: all ? undefined : { active: true }, orderBy: { sequenceOrder: "asc" } });
   res.json(stages);
 });
 

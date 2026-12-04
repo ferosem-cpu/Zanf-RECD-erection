@@ -113,8 +113,8 @@ filter) quote allOrders - never infer it from the filtered subset (an openOnly r
 commissioned by definition; that does not mean none are commissioned). \
 Unpaid / partly paid / outstanding invoices: search_invoices with status="issued,partially_paid".
 - Site status: a site has a SITC stage (currentStage, e.g. Installing, Commissioned) AND an update \
-status = the status of its latest status update (the Sites list "Update status" column: Done, \
-Pending, Postpone to tomorrow, Material not arrived, Awaiting materials). "How many sites are in \
+status = the status of its latest status update (the Sites list "Update status" column: Completed, \
+Pending, Postpone to <date>, RECD not arrived, Cladding is pending). "How many sites are in \
 done status" / "sites with stage update done" -> search_orders_and_sites with updateStatus="done" \
 and quote totalCount (totals.byUpdateStatus and totals.byStage give the full breakdowns). If the \
 user means finished/commissioned sites, that is the stage (totals.completedCount) - when "done" \

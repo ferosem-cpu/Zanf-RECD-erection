@@ -8,7 +8,7 @@ import { Router } from "express";
 import { closeSiteIfPaidSafe } from "../services/paidSiteClose";
 import { recordStageEvent } from "../services/siteStage";
 import { Prisma } from "@prisma/client";
-import { FINANCE_DOC_TYPE, INVOICE_STATUS, BILL_STATUS, BILL_AUDIT_ACTION, CUSTOMER_PO_STATUS, CUSTOMER_PO_AUDIT_ACTION } from "@recd/shared";
+import { FINANCE_DOC_TYPE, INVOICE_STATUS, BILL_STATUS, BILL_AUDIT_ACTION, CUSTOMER_PO_STATUS, CUSTOMER_PO_AUDIT_ACTION, statusDisplayLabel } from "@recd/shared";
 import { prisma } from "../lib/prisma";
 import { authenticate, requireAgentAccess, type AuthenticatedRequest } from "../middleware/auth";
 import { runAgentTurn } from "../agent/llm";
@@ -473,6 +473,7 @@ async function executeConfirmedAction(
         statusOptionId: String(input.statusOptionId),
         comment: String(input.comment),
         userId,
+        postponedTo: typeof input.postponedTo === "string" ? input.postponedTo : undefined,
       });
       if (!result.ok) throw new Error(result.error);
       const event = result.event;
@@ -491,7 +492,7 @@ async function executeConfirmedAction(
           templateKey: "site_stage_updated",
           data: {
             stage: event.stageDefinition.label,
-            status: event.statusOption.label,
+            status: statusDisplayLabel(event.statusOption.label, event.postponedTo),
             comment: event.comment,
             orderNumber: site.order.orderNumber,
             address: site.address,
