@@ -11,7 +11,7 @@ import {
 import { attachmentWhere, complaintWhere, filterFrom, orderWhere, pendingWhere, resolveSubmissionLocation, scopeOf, siteWhere, type LocationFilter, type PortalScope } from "../../services/portalScope";
 import { waOtpBodySchema } from "../../services/portalWaOtp";
 import { createPortalSubmission, PortalValidationError } from "../../services/portalOrders";
-import { buildStaffOrderMail, mailStaffNewOrder, mailStaffPriorityChange } from "../../services/portalMail";
+import { buildStaffOrderMail, mailStaffCustomerUpdate, mailStaffNewOrder, type CustomerUpdate } from "../../services/portalMail";
 import { detectFileType, MAX_UPLOAD_BYTES, PDF_KINDS, UPLOAD_KINDS, type UploadKind } from "../../lib/portalFiles";
 import { send as sendNotification } from "../../services/notifications/notificationService";
 import { createComplaintRecord } from "../complaints";
@@ -27,6 +27,14 @@ portalRouter.use(createPortalUserLimiter());
 const ownSite = (siteId: string, scope: PortalScope) => prisma.site.findFirst({ where: { id: siteId, ...siteWhere(scope) }, include: siteInclude });
 const myScope = (req: import("express").Request) => scopeOf(req.portal!);
 const notFound = (res: import("express").Response) => res.status(404).json({ error: "Not found" });
+/** E-mail info@zanf.in about a change the customer just made. Best effort: never fails the request. */
+async function alertStaff(req: import("express").Request, u: Omit<CustomerUpdate, "customer" | "location" | "by">): Promise<void> {
+  try {
+    const c = await prisma.customer.findUnique({ where: { id: req.portal!.customerId }, select: { name: true } });
+    await mailStaffCustomerUpdate({ customer: c?.name ?? "Customer", location: req.portal!.customerLocationName ?? null, by: req.portal!.name || req.portal!.email || "Customer user", ...u });
+  } catch (err) { console.error("[portal] staff update alert failed", err instanceof Error ? err.message : "unknown"); }
+}
+const siteTarget = (s: { id: string; companyName: string | null; order: { orderNumber: string } }) => ({ site: s.companyName, orderNumber: s.order.orderNumber, adminPath: "/sites/" + s.id });
 const bad = (res: import("express").Response, e: z.ZodError) => res.status(400).json({ error: "Invalid request", fields: e.issues.map((i) => ({ path: i.path.join("."), message: i.message })) });
 
 // ---------- sign-in lookup (anonymous, signed) ----------
@@ -226,6 +234,7 @@ portalRouter.patch("/sites/:id/contacts", h(async (req, res) => {
     prisma.siteContact.createMany({ data: p.data.contacts.map((c) => ({ siteId: s.id, name: c.name, phone: normalisePhone(c.phone), email: c.email || null, role: c.designation || null })) }),
     prisma.site.update({ where: { id: s.id }, data: { updatedAt: new Date() } }),
   ]);
+  await alertStaff(req, { what: "Site contacts updated", ...siteTarget(s), details: ["New contact list:", ...p.data.contacts.map((c) => "- " + [c.name, c.designation, c.phone, c.email].filter(Boolean).join(", "))] });
   ok(res, { site: siteView((await ownSite(s.id, myScope(req)))!) });
 }));
 
@@ -236,6 +245,7 @@ portalRouter.patch("/sites/:id/access-notes", h(async (req, res) => {
   if (!s) return void notFound(res);
   if (s.updatedAt.toISOString() !== p.data.version) return void res.status(409).json({ error: "This site was changed. Reload and try again." });
   await prisma.site.update({ where: { id: s.id }, data: { accessNotes: p.data.accessNotes || null } });
+  await alertStaff(req, { what: "Site access notes updated", ...siteTarget(s), details: ["Before: " + (s.accessNotes || "(none)"), "Now: " + (p.data.accessNotes || "(cleared)")] });
   ok(res, { site: siteView((await ownSite(s.id, myScope(req)))!) });
 }));
 
@@ -246,12 +256,11 @@ portalRouter.patch("/sites/:id/priority", h(async (req, res) => {
   if (!s) return void notFound(res);
   if (s.updatedAt.toISOString() !== p.data.version) return void res.status(409).json({ error: "This site was changed. Reload and try again." });
   if (s.currentStage.sequenceOrder > 7) return void res.status(409).json({ error: "Installation has started. Contact Zan-F to change the priority." });
-  const changed = s.installPriority !== p.data.priority;
   await prisma.site.update({ where: { id: s.id }, data: { installPriority: p.data.priority, priorityReason: p.data.reason ?? null, requestedCompletionDate: p.data.completeBy ? new Date(p.data.completeBy) : undefined } });
-  if (changed && (p.data.priority === "critical" || p.data.priority === "high")) {
-    const c = await prisma.customer.findUnique({ where: { id: req.portal!.customerId }, select: { name: true } });
-    await mailStaffPriorityChange({ customer: c?.name ?? "Customer", site: s.companyName ?? s.order.orderNumber, priority: p.data.priority, reason: p.data.reason });
-  }
+  await alertStaff(req, {
+    what: s.installPriority !== p.data.priority ? "Priority changed to " + p.data.priority : "Priority details updated", ...siteTarget(s), urgent: p.data.priority === "critical",
+    details: ["Priority: " + (s.installPriority ?? "-") + " -> " + p.data.priority, p.data.reason ? "Reason: " + p.data.reason : "", p.data.completeBy ? "Complete by: " + p.data.completeBy : ""],
+  });
   ok(res, { site: siteView((await ownSite(s.id, myScope(req)))!) });
 }));
 
@@ -263,9 +272,10 @@ portalRouter.get("/pending-actions", h(async (req, res) => {
 portalRouter.post("/pending-actions/:id/respond", h(async (req, res) => {
   const p = z.object({ response: z.string().trim().min(1).max(1000) }).safeParse(jsonBody(req));
   if (!p.success) return void bad(res, p.error);
-  const a = await prisma.pendingAction.findFirst({ where: { id: param(req.params.id), ownerType: "CUSTOMER", status: "open", ...pendingWhere(myScope(req)) } });
+  const a = await prisma.pendingAction.findFirst({ where: { id: param(req.params.id), ownerType: "CUSTOMER", status: "open", ...pendingWhere(myScope(req)) }, include: { site: { select: { id: true, companyName: true, order: { select: { orderNumber: true } } } } } });
   if (!a) return void notFound(res);
   await prisma.pendingAction.update({ where: { id: a.id }, data: { status: "resolved", resolvedAt: new Date(), resolution: "Customer response (portal): " + p.data.response } });
+  await alertStaff(req, { what: "To-do answered", ...siteTarget(a.site), details: ["To-do: " + a.description, "Customer's response: " + p.data.response] });
   ok(res, { ok: true });
 }));
 
@@ -313,30 +323,36 @@ portalRouter.post("/complaints", h(async (req, res) => {
   }
   if (!complaint) throw new Error("could not create complaint");
   if (p.data.photoIds.length) await prisma.portalAttachment.updateMany({ where: { id: { in: p.data.photoIds }, customerId: req.portal!.customerId, uploadedByUserId: req.portal!.userId }, data: { complaintId: complaint.id, draftId: null } });
+  await alertStaff(req, {
+    what: "New complaint " + complaint.ticketNumber, ...siteTarget(site), adminPath: "/complaints", urgent: p.data.urgency === "critical",
+    details: ["Category: " + p.data.category, "Urgency: " + p.data.urgency, "Photos: " + p.data.photoIds.length, "", p.data.description],
+  });
   ok(res, { complaint: { id: complaint.id, ticketNumber: complaint.ticketNumber } }, 201);
 }));
 
 portalRouter.post("/complaints/:id/comments", h(async (req, res) => {
   const p = z.object({ body: z.string().trim().min(1).max(4000), photoIds: z.array(z.string().max(40)).max(5).default([]) }).safeParse(jsonBody(req));
   if (!p.success) return void bad(res, p.error);
-  const c = await prisma.complaint.findFirst({ where: { id: param(req.params.id), ...complaintWhere(myScope(req)) } });
+  const c = await prisma.complaint.findFirst({ where: { id: param(req.params.id), ...complaintWhere(myScope(req)) }, include: cInclude });
   if (!c) return void notFound(res);
   if (c.status === COMPLAINT_STATUS.CLOSED) return void res.status(409).json({ error: "This complaint is closed. Reopen it to add a comment." });
   const m = await prisma.complaintComment.create({ data: { complaintId: c.id, authorUserId: req.portal!.userId, authorIsCustomer: true, body: p.data.body, visibleToCustomer: true } });
   if (p.data.photoIds.length) await prisma.portalAttachment.updateMany({ where: { id: { in: p.data.photoIds }, customerId: req.portal!.customerId, uploadedByUserId: req.portal!.userId, kind: "complaint_photo", complaintId: null }, data: { complaintId: c.id, commentId: m.id, draftId: null } });
+  await alertStaff(req, { what: "Comment on complaint " + c.ticketNumber, site: c.site?.companyName ?? null, adminPath: "/complaints", details: [p.data.body, p.data.photoIds.length ? "Photos: " + p.data.photoIds.length : ""] });
   ok(res, { comment: { id: m.id } }, 201);
 }));
 
 portalRouter.post("/complaints/:id/reopen", h(async (req, res) => {
   const p = z.object({ reason: z.string().trim().min(3).max(1000) }).safeParse(jsonBody(req));
   if (!p.success) return void bad(res, p.error);
-  const c = await prisma.complaint.findFirst({ where: { id: param(req.params.id), ...complaintWhere(myScope(req)) } });
+  const c = await prisma.complaint.findFirst({ where: { id: param(req.params.id), ...complaintWhere(myScope(req)) }, include: cInclude });
   if (!c) return void notFound(res);
   if (!canReopen(c.status, c.closedAt)) return void res.status(409).json({ error: "This complaint can no longer be reopened. Please raise a new one." });
   await prisma.$transaction([
     prisma.complaint.update({ where: { id: c.id }, data: { status: COMPLAINT_STATUS.OPEN, closedAt: null } }),
     prisma.complaintComment.create({ data: { complaintId: c.id, authorUserId: req.portal!.userId, authorIsCustomer: true, body: "Reopened by customer: " + p.data.reason, visibleToCustomer: true } }),
   ]);
+  await alertStaff(req, { what: "Complaint " + c.ticketNumber + " reopened", site: c.site?.companyName ?? null, adminPath: "/complaints", details: ["Reason: " + p.data.reason] });
   ok(res, { ok: true });
 }));
 
@@ -449,6 +465,7 @@ portalRouter.post("/sites/:id/documents/:typeKey", h(async (req, res) => {
     create: { siteId: site.id, requirementTypeId: type.id, required: true, status: "submitted", documentUrl: "portal-attachment:" + a.id },
   });
   await prisma.site.update({ where: { id: site.id }, data: { updatedAt: new Date() } });
+  await alertStaff(req, { what: "Document uploaded: " + type.label, ...siteTarget(site), details: [(existing ? "Replaces the earlier upload. " : "") + "Waiting for Zan-F to verify.", a.fileName ? "File: " + a.fileName : ""] });
   ok(res, { upload: a, status: "submitted" }, 201);
 }));
 

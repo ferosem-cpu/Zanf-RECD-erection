@@ -74,12 +74,21 @@ function sendRuleError(res: Response, err: unknown): void {
 
 const jobNotice = (w: { workOrderNumber: string; title: string }) => ({ workOrderNumber: w.workOrderNumber, title: w.title });
 
-async function noticeAssigned(vendorId: string, w: { workOrderNumber: string; title: string; dueDate?: Date | null; site?: any }) {
+async function noticeAssigned(vendorId: string, w: { id: string; workOrderNumber: string; title: string; dueDate?: Date | null; site?: any }) {
   await notifyVendorMembers(prisma, sendNotification, vendorId, "vendor_job_assigned", {
     ...jobNotice(w),
     siteName: w.site?.companyName || w.site?.address || "",
     dueDate: w.dueDate ? new Date(w.dueDate).toISOString() : null,
   });
+  await whatsappJobNotice(w.id);
+}
+
+/** WhatsApp "new job" to the vendor's engineers (skipped for drafts and when vendor WhatsApp is switched off). Best effort. */
+async function whatsappJobNotice(workOrderId: string): Promise<void> {
+  try {
+    const { queueVendorJobNotice } = await import("../services/whatsappBridgeProd");
+    await queueVendorJobNotice(workOrderId);
+  } catch (err) { console.error("[vendor-wa] job notice failed", err instanceof Error ? err.name : "error"); }
 }
 
 workOrdersRouter.get(
@@ -336,6 +345,8 @@ workOrdersRouter.patch(
       } else if (vendorId && workOrder.status !== WORK_ORDER_STATUS.DRAFT) {
         const touched = ["dueDate", "vendorNotes", "title", "instructions", "scheduledDate"].some((k) => k in data) || !!toStatus;
         if (touched) await notifyVendorMembers(prisma, sendNotification, vendorId, "vendor_job_updated", jobNotice(workOrder));
+        // A draft released to its vendor is, for the vendor, a newly assigned job.
+        if (existing.status === WORK_ORDER_STATUS.DRAFT) await whatsappJobNotice(workOrder.id);
       }
     } else if (vendorId && toStatus) {
       const vendor = await prisma.vendor.findUnique({ where: { id: vendorId }, select: { name: true } });

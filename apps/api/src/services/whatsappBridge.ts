@@ -6,6 +6,7 @@ import type { UnifiedMessage } from "../agent/providers/types";
 import { checkUserAccess, type SenderDecision, type SenderStore, type WaGroup } from "../agent/whatsapp/policy";
 import type { WhatsappTurn } from "../agent/whatsapp/resolver";
 import { AGENT_REQUEST_BUDGET_MS } from "../agent/timeouts";
+import { eligibleVendorUser, isJobNoticeMarked, isJobNoticeRow, jobIdOfRow, jobVisibleTo } from "./vendorJobWhatsapp";
 
 export const JOB_LEASE_MS = 90_000;
 export const OUTBOX_LEASE_MS = 30_000;
@@ -134,6 +135,8 @@ export interface BridgeDeps {
   otpUser?: OtpUserLoader;
   /** The vendor WhatsApp switch and allow-list, asked again at poll and claim; without it vendor code rows are discarded. */
   vendorWaAllowed?: (phoneE164: string) => boolean;
+  /** Current vendor and status of a job, for vendor job notices; without it those rows are discarded (fail closed). */
+  jobForNotice?: (workOrderId: string) => Promise<{ vendorId: string | null; status: string } | null>;
   senders: SenderStore;
   openTurn: OpenTurn;
   runTurn: (params: RunAgentTurnParams) => Promise<RunAgentTurnResult>;
@@ -334,10 +337,25 @@ export function createBridgeService(deps: BridgeDeps) {
     }
   }
 
+  /** Vendor job notice: the engineer still qualifies for vendor WhatsApp, has the same number, and the job is still
+   * their vendor's and visible to it (not draft, not cancelled). */
+  async function reauthorizeJobNotice(row: OutboxRow): Promise<boolean> {
+    try {
+      if (!deps.otpUser || !deps.jobForNotice || !deps.vendorWaAllowed || row.recipientLid) return false;
+      const u = await deps.otpUser(row.mappingId.slice(4));
+      if (!u?.vendorId || !eligibleVendorUser(u, u.vendorId, deps.vendorWaAllowed) || u.phoneE164 !== row.recipientPhone) return false;
+      return jobVisibleTo(await deps.jobForNotice(jobIdOfRow(row)), u.vendorId);
+    } catch {
+      return false;
+    }
+  }
+
   /** Re-authorisation used by poll and claim: mapping enabled and unpaused, user active, same group and same recipient. */
   async function reauthorize(row: OutboxRow): Promise<boolean> {
     if (isOtpRow(row)) return reauthorizeOtp(row);
     if (row.waGroup === OTP_GROUP || row.inboundId.startsWith("otp:") || row.mappingId.startsWith("otp:")) return false; // half-marked rows never take the normal path
+    if (isJobNoticeRow(row)) return reauthorizeJobNotice(row);
+    if (isJobNoticeMarked(row)) return false;
     try {
       const m = await deps.senders.findById(row.mappingId);
       if (!m || !m.enabled || m.aiPaused) return false;

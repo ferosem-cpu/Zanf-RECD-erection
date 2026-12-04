@@ -44,6 +44,19 @@ Send switch, read on every request (zan-app-api env, names only):
 
 The WhatsApp tab is always shown. While sending is off, it answers with the same message and no code arrives.
 
+## WhatsApp "new job" notice (Dec 2026)
+When a job becomes visible to a vendor (created for a vendor, moved to another vendor, a draft released, or an RFQ
+awarded), each active engineer of that vendor whose number the switch above allows gets one WhatsApp: job and order
+number, site, address (+ map link when GPS is set), site contact persons, DG kVA/model, each RECD (rating, kVA, count),
+total RECDs, due date and the vendor.zanf.org link. Contact names and phones are included on Ferose's instruction,
+although the vendor portal pages still hide them.
+- Same switch and allow-list as sign-in codes; nothing is sent while vendor WhatsApp is off.
+- Outbox marker: waGroup `jobnotice`, inboundId `job:<workOrderId>:<userId>:<10-min bucket>`, mappingId `job:<userId>`;
+  12 h TTL; not counted against the sign-in code limits. Poll and claim re-check the engineer, the number, the policy
+  and that the job is still that vendor's and not draft/cancelled; otherwise the row is discarded.
+- Code: `services/vendorJobWhatsapp.ts`, `queueVendorJobNotice` in `services/whatsappBridgeProd.ts`; test `vendorJobWhatsapp`.
+- Assigning a whole site to a vendor (`/sites/:id/assign-vendor`) without a job sends no WhatsApp.
+
 ## Scope rules (all in `services/vendorScope.ts`; out of scope = 404)
 | Record | A vendor sees |
 |---|---|

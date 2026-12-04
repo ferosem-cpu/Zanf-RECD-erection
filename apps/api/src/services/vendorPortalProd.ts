@@ -11,7 +11,10 @@ export const vendorPortalUrl = () => (process.env.VENDOR_PORTAL_URL || "https://
 
 export const vendorStorage = { put: putFile, get: getFile, remove: deleteFiles };
 
-export const rfqRouter = createRfqRouter({ authenticate, db: prisma, notify: send, storage: vendorStorage });
+export const rfqRouter = createRfqRouter({
+  authenticate, db: prisma, notify: send, storage: vendorStorage,
+  jobWhatsapp: async (workOrderId) => (await import("./whatsappBridgeProd")).queueVendorJobNotice(workOrderId),
+});
 
 export const vendorUsersRouter = createVendorUsersRouter({ authenticate, db: prisma, notify: send, portalUrl: vendorPortalUrl });
 

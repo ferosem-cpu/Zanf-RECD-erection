@@ -1,3 +1,4 @@
+import { STAFF_ALERT_MAILBOX } from "../services/portalMail";
 import { Router } from "express";
 import { addOrderLineItemSchema, createOrderSchema, PERMISSION_KEY, ROLE_KEY, STAGE_KEY, updateOrderSchema } from "@recd/shared";
 import { prisma } from "../lib/prisma";
@@ -86,7 +87,7 @@ ordersRouter.patch("/:id", requirePermission(PERMISSION_KEY.MANAGE_ORDERS), asyn
  * Staff (Sales/Management/Super Admin, via MANAGE_ORDERS) create a fully-specified order.
  * Customers (via PLACE_ORDER) self-submit a request from the Customer Portal - no price is
  * ever set by the customer (`value` stays null pending Sales review), the order is flagged
- * `requestedByCustomer`, and Management + Super Admin get an in-app popup while info@zanf.org
+ * `requestedByCustomer`, and Management + Super Admin get an in-app popup while the staff mailbox (info@zanf.in)
  * gets an email, so someone actually notices and follows up on pricing/scheduling.
  */
 ordersRouter.post("/", requirePermission(PERMISSION_KEY.MANAGE_ORDERS, PERMISSION_KEY.PLACE_ORDER), async (req: AuthenticatedRequest, res) => {
@@ -139,20 +140,20 @@ ordersRouter.post("/", requirePermission(PERMISSION_KEY.MANAGE_ORDERS, PERMISSIO
     };
 
     // In-app popup only, per spec - management/super admin don't need a separate email on
-    // top of the one going to info@zanf.org below.
+    // top of the one going to the staff mailbox below.
     await Promise.all(
       managers.map((m) =>
         sendNotification({ recipientId: m.id, templateKey: "new_order_placed", data: notificationData, channels: ["in_app"] }),
       ),
     );
 
-    // Fixed company mailbox, not a per-user notification - always info@zanf.org regardless
+    // Fixed company mailbox, not a per-user notification - always the staff mailbox (info@zanf.in) regardless
     // of who's configured as the "email" in CompanySettings.
     try {
       const { subject, text, html } = renderEmail("new_order_placed", notificationData);
-      await sendEmail({ to: "info@zanf.org", subject, text, html });
+      await sendEmail({ to: STAFF_ALERT_MAILBOX, subject, text, html });
     } catch (err) {
-      console.error("Failed to email info@zanf.org about new customer order request", err);
+      console.error("Failed to email the staff mailbox about new customer order request", err);
     }
   }
 
