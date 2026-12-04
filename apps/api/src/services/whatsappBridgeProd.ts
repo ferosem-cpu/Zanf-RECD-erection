@@ -19,6 +19,7 @@ import { createVendorWaOtpQueue, createWaOtpQueue, type WaOtpStore } from "./por
 import { parseVendorWaPolicy, vendorWaAllowed } from "./vendorWaPolicy";
 import { isVendorAccessBlocked } from "../lib/authPolicy";
 import type { OtpUserLoader } from "./whatsappBridge";
+import { createJobNoticeQueue, type JobNoticeData, type JobNoticeRecd } from "./vendorJobWhatsapp";
 
 /** Sign-in code recipient, from the database row only. */
 export const loadOtpUser: OtpUserLoader = async (userId) => {
@@ -35,6 +36,53 @@ export const vendorWaPolicy = () => parseVendorWaPolicy(process.env, normalisePh
 const vendorWaAllowedNow = (phoneE164: string) => vendorWaAllowed(vendorWaPolicy(), phoneE164);
 export const queueVendorWaOtp = createVendorWaOtpQueue({ store: prismaWaOtpStore, loadUser: loadOtpUser, allowed: vendorWaAllowedNow });
 
+const jobForNotice = (workOrderId: string) => prisma.workOrder.findUnique({ where: { id: workOrderId }, select: { vendorId: true, status: true } });
+const num = (d: unknown): number | null => (d === null || d === undefined ? null : Number(d));
+const productSel = { select: { id: true, name: true, model: true, ratingSpec: true, capacityKva: true } } as const;
+
+async function loadJobNotice(workOrderId: string): Promise<JobNoticeData | null> {
+  const w = await prisma.workOrder.findUnique({
+    where: { id: workOrderId },
+    select: {
+      id: true, vendorId: true, status: true, workOrderNumber: true, title: true, dueDate: true, scheduledDate: true, vendor: { select: { name: true } },
+      site: { select: { companyName: true, address: true, addressParts: true, gpsLat: true, gpsLng: true, dgCapacityKva: true, dgModel: true,
+        contacts: { select: { name: true, role: true, phone: true }, orderBy: { createdAt: "asc" } },
+        order: { select: { orderNumber: true, quantity: true, product: productSel, lineItems: { select: { quantity: true, product: productSel } } } } } },
+    },
+  });
+  if (!w?.vendorId) return null;
+  const s = w.site;
+  const parts = s.addressParts && typeof s.addressParts === "object" ? Object.values(s.addressParts as Record<string, unknown>).filter((v): v is string => typeof v === "string" && v.trim() !== "") : [];
+  const recds = new Map<string, JobNoticeRecd>();
+  const add = (p: { id: string; name: string; model: string; ratingSpec: string | null; capacityKva: unknown }, qty: number) => {
+    const r = recds.get(p.id) ?? { name: p.name, model: p.model, ratingSpec: p.ratingSpec, kva: num(p.capacityKva), qty: 0 };
+    r.qty += qty; recds.set(p.id, r);
+  };
+  add(s.order.product, s.order.quantity);
+  for (const li of s.order.lineItems) add(li.product, li.quantity);
+  return {
+    workOrderId: w.id, vendorId: w.vendorId, status: w.status, vendorName: w.vendor?.name ?? "your company",
+    workOrderNumber: w.workOrderNumber, title: w.title, dueDate: w.dueDate, scheduledDate: w.scheduledDate,
+    orderNumber: s.order.orderNumber, siteName: s.companyName, address: s.address?.trim() || parts.join(", ") || null,
+    mapUrl: s.gpsLat !== null && s.gpsLng !== null ? "https://maps.google.com/?q=" + num(s.gpsLat) + "," + num(s.gpsLng) : null,
+    dgKva: num(s.dgCapacityKva), dgModel: s.dgModel, contacts: s.contacts, recds: [...recds.values()].filter((r) => r.qty > 0),
+  };
+}
+
+const queueJobNoticeRaw = createJobNoticeQueue({
+  loadJob: loadJobNotice,
+  vendorUserIds: async (vendorId) => (await prisma.user.findMany({ where: { vendorId, isActive: true }, select: { id: true }, orderBy: { createdAt: "asc" } })).map((u) => u.id),
+  loadUser: loadOtpUser,
+  allowed: vendorWaAllowedNow,
+  insert: async (row) => { await prisma.whatsappOutbox.createMany({ data: [row], skipDuplicates: true }); },
+  vendorBase: process.env.VENDOR_PORTAL_URL || "https://vendor.zanf.org",
+});
+/** Best effort: queue the "new job" WhatsApp to the job's vendor engineers. Never throws; logs no number or text. */
+export async function queueVendorJobNotice(workOrderId: string): Promise<number> {
+  try { return (await queueJobNoticeRaw(workOrderId)).queued; }
+  catch (err) { console.error("[vendor-wa] job notice not queued", err instanceof Error ? err.name : "error"); return 0; }
+}
+
 /** WhatsApp turn prompt: the in-app prompt (already dated) + WhatsApp addendum + an explicit
  * IST date line at the end, so "today" questions on WhatsApp never fall back to a guessed date. */
 export async function buildWhatsappSystemPrompt(now: Date = new Date(), isCustomer = false): Promise<string> {
@@ -49,6 +97,7 @@ export const whatsappBridgeService = createBridgeService({
   senders: prismaSenderStore,
   otpUser: loadOtpUser,
   vendorWaAllowed: vendorWaAllowedNow,
+  jobForNotice,
   openTurn: openWhatsappTurn,
   runTurn: runAgentTurn,
   buildSystemPrompt: ({ group }) => buildWhatsappSystemPrompt(new Date(), group === "customer"),

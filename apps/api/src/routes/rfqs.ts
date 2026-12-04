@@ -20,6 +20,8 @@ export interface RfqDeps {
   db: any;
   notify: (args: { recipientId: string; templateKey: string; data: Record<string, unknown> }) => Promise<unknown>;
   storage: VendorStorage;
+  /** WhatsApp "new job" to the awarded vendor's engineers (best effort; omitted in tests). */
+  jobWhatsapp?: (workOrderId: string) => Promise<unknown>;
   now?: () => Date;
 }
 
@@ -277,6 +279,7 @@ export function createRfqRouter(deps: RfqDeps): Router {
         await notifyVendorMembers(db, deps.notify, quote.vendorId, "vendor_job_assigned", {
           workOrderNumber: job.workOrderNumber, title: job.title, siteName: "", dueDate: job.dueDate ? new Date(job.dueDate).toISOString() : null,
         });
+        if (deps.jobWhatsapp) await deps.jobWhatsapp(job.id).catch(() => undefined);
       }
       res.json({ id: rfq.id, status: RFQ_STATUS.AWARDED, workOrderId: job?.id ?? null });
     } catch (err) { refuse(res, err); }
