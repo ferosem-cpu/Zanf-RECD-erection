@@ -17,12 +17,14 @@ import { send as sendNotification } from "../../services/notifications/notificat
 import { createComplaintRecord } from "../complaints";
 import { z } from "zod";
 import { h, ok, jsonBody, rawParser, portalPrisma as prisma, cap, iso, isoDate, param } from "./common";
+import { createTeamRouter } from "./team";
 import { siteInclude, siteView, contactsPatchSchema, accessPatchSchema, priorityPatchSchema } from "./sites";
 
 export const portalRouter = Router();
 portalRouter.use(rawParser);
 portalRouter.use(createPortalAuth());
 portalRouter.use(createPortalUserLimiter());
+portalRouter.use("/team", createTeamRouter((req, u) => alertStaff(req, u)));
 
 const ownSite = (siteId: string, scope: PortalScope) => prisma.site.findFirst({ where: { id: siteId, ...siteWhere(scope) }, include: siteInclude });
 const myScope = (req: import("express").Request) => scopeOf(req.portal!);
@@ -81,7 +83,7 @@ portalRouter.post("/maintenance/purge", h(async (_req, res) => {
 // ---------- profile / reference data ----------
 portalRouter.get("/me", h(async (req, res) => {
   const c = await prisma.customer.findUnique({ where: { id: req.portal!.customerId }, select: { name: true } });
-  ok(res, { name: req.portal!.name, email: req.portal!.email, phone: req.portal!.phone, company: c?.name ?? "", location: req.portal!.customerLocationId ? { id: req.portal!.customerLocationId, name: req.portal!.customerLocationName } : null, isAdmin: !req.portal!.customerLocationId });
+  ok(res, { name: req.portal!.name, email: req.portal!.email, phone: req.portal!.phone, company: c?.name ?? "", location: req.portal!.customerLocationId ? { id: req.portal!.customerLocationId, name: req.portal!.customerLocationName } : null, isAdmin: !req.portal!.customerLocationId, canManageTeam: !req.portal!.customerLocationId });
 }));
 /** Locations the user may see: admins all of the customer's; a location user only their own. */
 portalRouter.get("/locations", h(async (req, res) => {

@@ -61,7 +61,12 @@ function delegate(model: string) {
     update: async (a: Rec) => { const x = rows(a.where)[0]; if (!x) throw new Error("not found"); Object.assign(x, a.data); return pick(x, a.select); },
     create: async (a: Rec) => {
       const x: Rec = { id: model + "_" + Math.random().toString(36).slice(2, 8), createdAt: new Date(), isActive: true, active: true, ...a.data };
-      if (model === "user") x.role = { key: "customer" };
+      if (model === "user") {
+        const dup = (k: string) => a.data[k] != null && DB.users.some((u) => u[k] === a.data[k]);
+        if (dup("email") || dup("phone")) throw Object.assign(new Error("Unique constraint failed"), { code: "P2002" });
+        x.role = DB.roles.find((r) => r.id === a.data.roleId) ?? { key: "customer" };
+        Object.defineProperty(x, "customerLocation", { enumerable: true, get: () => by("locations", x.customerLocationId) ?? null });
+      }
       DB[t].push(x); return pick(x, a.select);
     },
     deleteMany: async (a: Rec) => { const r = rows(a.where); DB[t] = DB[t].filter((x) => !r.includes(x)); return { count: r.length }; },
