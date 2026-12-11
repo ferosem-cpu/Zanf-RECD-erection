@@ -20,7 +20,9 @@ const notFound = (res: import("express").Response) => res.status(404).json({ err
 const emailInUse = (res: import("express").Response) => res.status(409).json({ error: "This e-mail is already in use" });
 const phoneInUse = (res: import("express").Response) => res.status(409).json({ error: "This mobile number is already in use" });
 
-export function createTeamRouter(alert: AlertFn): Router {
+export function createTeamRouter(rawAlert: AlertFn): Router {
+  /** A staff-mail failure must never fail (or undo the report of) a write that already committed. */
+  const alert: AlertFn = async (req, u) => { try { await rawAlert(req, u); } catch { /* best effort */ } };
   const r = Router();
   r.use(requirePrime);
 
@@ -76,6 +78,7 @@ export function createTeamRouter(alert: AlertFn): Router {
     if (!p.success) return void bad(res, p.error);
     const t = await target(req);
     if (!t) return void notFound(res);
+    if (!t.customerLocation?.active) return void res.status(409).json({ error: "Ask Zan-F to reactivate " + (t.customerLocation?.name ?? "this location") + " first." }); // staff locked this person out by deactivating the location
     const customerId = req.portal!.customerId;
     const data: { name?: string; email?: string; phone?: string | null; customerLocationId?: string } = {};
     if (p.data.name !== undefined) data.name = p.data.name;

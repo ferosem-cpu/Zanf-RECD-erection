@@ -26,7 +26,7 @@ before(async () => {
   server = await listen(app); base = urlOf(server);
   // second app: the team router with a spy alert (one that throws, to prove a mail failure never fails the request)
   const app2 = express(); app2.use("/portal", rawParser, createPortalAuth());
-  app2.use("/portal/team", createTeamRouter(async (_r, u) => { alerts.push({ what: u.what, details: u.details }); }));
+  app2.use("/portal/team", createTeamRouter(async (_r, u) => { alerts.push({ what: u.what, details: u.details }); throw new Error("mail down"); }));
   server2 = await listen(app2);
 });
 after(() => { server.close(); server2.close(); });
@@ -176,6 +176,17 @@ test("staff are alerted after every write, and a mail failure never fails the re
   } finally { base = urlOf(server); }
   assert.deepEqual(alerts.map((a) => a.what), ["Portal user added", "Portal user changed", "Portal user deactivated", "Portal user reactivated"]);
   assert.ok(alerts.every((a) => !a.details.join(" ").match(/\+91|98765/))); // never the mobile number
+});
+
+test("a unique-constraint race (P2002) on PATCH is 409; a member of a deactivated location cannot be edited or moved out", async () => {
+  const orig = (await import("../src/lib/prisma")).prisma as any;
+  const real = orig.user.updateMany;
+  orig.user.updateMany = async () => { throw Object.assign(new Error("Unique"), { code: "P2002" }); };
+  try { assert.equal((await send("uAdmin", "PATCH", "/team/uMng", { name: "Race" })).status, 409); }
+  finally { orig.user.updateMany = real; }
+  const s0 = snap();
+  assert.equal((await send("uAdmin", "PATCH", "/team/uOld", { locationId: "L_blr" })).status, 409);
+  assert.equal(s0, snap());
 });
 
 test("team cap: a full customer cannot add more", async () => {
