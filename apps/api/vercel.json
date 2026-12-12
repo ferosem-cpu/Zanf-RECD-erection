@@ -26,6 +26,10 @@
     {
       "path": "/agent/cron/expire-voice-notes",
       "schedule": "15 20 * * *"
+    },
+    {
+      "path": "/agent/cron/customer-wa-digest",
+      "schedule": "0 13 * * *"
     }
   ]
 }

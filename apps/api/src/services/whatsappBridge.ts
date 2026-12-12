@@ -7,6 +7,7 @@ import { checkUserAccess, type SenderDecision, type SenderStore, type WaGroup } 
 import type { WhatsappTurn } from "../agent/whatsapp/resolver";
 import { AGENT_REQUEST_BUDGET_MS } from "../agent/timeouts";
 import { eligibleVendorUser, isJobNoticeMarked, isJobNoticeRow, jobIdOfRow, jobVisibleTo } from "./vendorJobWhatsapp";
+import { isDigestMarked, isDigestRow, reauthorizeDigestRow, type DigestPolicy } from "./customerWaDigest";
 
 export const JOB_LEASE_MS = 90_000;
 export const OUTBOX_LEASE_MS = 30_000;
@@ -137,6 +138,8 @@ export interface BridgeDeps {
   vendorWaAllowed?: (phoneE164: string) => boolean;
   /** Current vendor and status of a job, for vendor job notices; without it those rows are discarded (fail closed). */
   jobForNotice?: (workOrderId: string) => Promise<{ vendorId: string | null; status: string } | null>;
+  /** Daily customer site summary switch (env, read on every call); without it those rows are discarded (fail closed). */
+  digestPolicy?: () => DigestPolicy;
   senders: SenderStore;
   openTurn: OpenTurn;
   runTurn: (params: RunAgentTurnParams) => Promise<RunAgentTurnResult>;
@@ -356,6 +359,8 @@ export function createBridgeService(deps: BridgeDeps) {
     if (row.waGroup === OTP_GROUP || row.inboundId.startsWith("otp:") || row.mappingId.startsWith("otp:")) return false; // half-marked rows never take the normal path
     if (isJobNoticeRow(row)) return reauthorizeJobNotice(row);
     if (isJobNoticeMarked(row)) return false;
+    if (isDigestRow(row)) return !!deps.otpUser && !!deps.digestPolicy && reauthorizeDigestRow(row, { policy: deps.digestPolicy, loadUser: deps.otpUser, now: deps.now() });
+    if (isDigestMarked(row)) return false;
     try {
       const m = await deps.senders.findById(row.mappingId);
       if (!m || !m.enabled || m.aiPaused) return false;

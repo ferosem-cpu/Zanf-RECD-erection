@@ -20,6 +20,8 @@ import { parseVendorWaPolicy, vendorWaAllowed } from "./vendorWaPolicy";
 import { isVendorAccessBlocked } from "../lib/authPolicy";
 import type { OtpUserLoader } from "./whatsappBridge";
 import { createJobNoticeQueue, type JobNoticeData, type JobNoticeRecd } from "./vendorJobWhatsapp";
+import { createProdDigestRunner, digestPolicyNow } from "./customerWaDigestProd";
+import { createCustomerWaDigestCronRouter } from "../routes/customerWaDigestCron";
 
 /** Sign-in code recipient, from the database row only. */
 export const loadOtpUser: OtpUserLoader = async (userId) => {
@@ -98,6 +100,7 @@ export const whatsappBridgeService = createBridgeService({
   otpUser: loadOtpUser,
   vendorWaAllowed: vendorWaAllowedNow,
   jobForNotice,
+  digestPolicy: digestPolicyNow,
   openTurn: openWhatsappTurn,
   runTurn: runAgentTurn,
   buildSystemPrompt: ({ group }) => buildWhatsappSystemPrompt(new Date(), group === "customer"),
@@ -114,3 +117,7 @@ export const whatsappBridgeRouter = createWhatsappBridgeRouter({
   background: runInBackground,
   allowlist: async () => buildAllowlist(await loadAllowlistCandidates()),
 });
+
+/** Daily customer site summary: queued by the Vercel cron, sent by the bridge only while the env switch allows it. */
+export const runCustomerWaDigest = createProdDigestRunner(loadOtpUser);
+export const customerWaDigestCronRouter = createCustomerWaDigestCronRouter({ secret: () => process.env.CRON_SECRET, run: () => runCustomerWaDigest() });

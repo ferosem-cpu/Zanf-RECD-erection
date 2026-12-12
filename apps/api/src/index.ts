@@ -32,7 +32,7 @@ import { notificationsRouter } from "./routes/notifications";
 import { agentTestRouter } from "./routes/agentTest";
 import { agentProvidersRouter } from "./routes/agentProviders";
 import { whatsappMappingsRouter } from "./routes/whatsappMappings";
-import { whatsappBridgeRouter } from "./services/whatsappBridgeProd";
+import { customerWaDigestCronRouter, whatsappBridgeRouter } from "./services/whatsappBridgeProd";
 import { agentConversationsRouter } from "./routes/agentConversations";
 import { agentCronRouter } from "./routes/agentCron";
 import { backupRouter } from "./routes/backup";
@@ -111,6 +111,7 @@ app.use("/whatsapp/mappings", whatsappMappingsRouter);
 app.use("/agent", agentConversationsRouter);
 app.use("/agent", agentCronRouter);
 app.use("/agent", voiceRetentionCronRouter);
+app.use("/agent", customerWaDigestCronRouter);
 app.use("/backup", backupRouter);
 
 // Catches anything a route handler throws or rejects with (Express 5 forwards rejected
