@@ -201,14 +201,15 @@ export function createDigestRunner(deps: DigestDeps) {
         if (!ID.test(r.id) || !r.changes.length) { res.skipped++; continue; }
         const u = await deps.loadUser(r.id);
         const ok = r.test ? eligibleTestUser(u, r.id, p) : eligiblePortalUser(u, customerId);
-        if (!ok || seen.has(u.phoneE164)) { res.skipped++; continue; }
-        seen.add(u.phoneE164);
+        const phone = ok ? u?.phoneE164 : null;
+        if (!phone || seen.has(phone)) { res.skipped++; continue; }
+        seen.add(phone);
         const text = buildDigestText({ customerName: data.customerName, day: now, changes: r.changes, portalBase: deps.portalBase, test: r.test });
-        if (opts.dryRun) { res.previews!.push({ customerId, userId: r.id, phoneE164: u.phoneE164, text }); continue; }
+        if (opts.dryRun) { res.previews!.push({ customerId, userId: r.id, phoneE164: phone, text }); continue; }
         if (rows >= DIGEST_MAX_ROWS_PER_RUN) { res.skipped++; continue; }
         await deps.insert({
           inboundId: "digest:" + customerId + ":" + r.id + ":" + day, mappingId: "digest:" + r.id, waGroup: DIGEST_GROUP,
-          recipientPhone: u.phoneE164, recipientLid: null, text, expiresAt,
+          recipientPhone: phone, recipientLid: null, text, expiresAt,
         });
         rows++;
         res.queued++;
