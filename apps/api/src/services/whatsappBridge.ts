@@ -8,6 +8,10 @@ import type { WhatsappTurn } from "../agent/whatsapp/resolver";
 import { AGENT_REQUEST_BUDGET_MS } from "../agent/timeouts";
 import { eligibleVendorUser, isJobNoticeMarked, isJobNoticeRow, jobIdOfRow, jobVisibleTo } from "./vendorJobWhatsapp";
 import { isDigestMarked, isDigestRow, reauthorizeDigestRow, type DigestPolicy } from "./customerWaDigest";
+import {
+  APPROVAL_ACK_TTL_MS, APPROVAL_GROUP, isApprovalMarked, isApprovalRow, isApprover, parseApprovalCommand, reauthorizeApprovalRow,
+  type ApprovalService, type DraftStore,
+} from "./customerWaDigestApproval";
 
 export const JOB_LEASE_MS = 90_000;
 export const OUTBOX_LEASE_MS = 30_000;
@@ -140,6 +144,10 @@ export interface BridgeDeps {
   jobForNotice?: (workOrderId: string) => Promise<{ vendorId: string | null; status: string } | null>;
   /** Daily customer site summary switch (env, read on every call); without it those rows are discarded (fail closed). */
   digestPolicy?: () => DigestPolicy;
+  /** Drafts of the daily summary; without them summary and approval rows are discarded (fail closed). */
+  digestDrafts?: Pick<DraftStore, "findApproved" | "findById">;
+  /** Handles "YES <code>" / "SKIP <code>" from the approver before any AI turn; without it those are ordinary messages. */
+  digestApproval?: Pick<ApprovalService, "handleCommand">;
   senders: SenderStore;
   openTurn: OpenTurn;
   runTurn: (params: RunAgentTurnParams) => Promise<RunAgentTurnResult>;
@@ -185,11 +193,13 @@ export function createBridgeService(deps: BridgeDeps) {
     const identity = identityFromIngest(input);
     let mappingId: string | null = null;
     let accept = false;
+    let open0: Extract<Awaited<ReturnType<OpenTurn>>, { ok: true }> | null = null;
     const text = input.text.trim();
     if (text && (identity.phoneE164 || identity.lid)) {
       const open = await deps.openTurn(identity);
       if (open.ok) {
         accept = true;
+        open0 = open;
         mappingId = open.decision.mapping.id;
       }
     }
@@ -198,6 +208,28 @@ export function createBridgeService(deps: BridgeDeps) {
       // hashed debug row. A duplicate of an earlier accepted message still reports its original decision.
       const prior = await store.findInboundDecision(input.messageId);
       return { decision: prior ?? "ignore", jobId: null };
+    }
+    if (open0 && deps.digestApproval && deps.digestPolicy && parseApprovalCommand(text) && isApprover(open0.decision.mapping, open0.decision.user, deps.digestPolicy())) {
+      // The approver answering a daily summary request: decided here, never sent to the AI. Stored as done so a
+      // re-delivered message is not decided twice.
+      const mapping = open0.decision.mapping;
+      const { row, created } = await store.insertInbound({
+        waMessageId: input.messageId, keyId, senderJid: input.senderJid, senderLid: input.senderLid ?? null,
+        resolvedPhone: input.resolvedPhone ?? null, chatJid: input.chatJid, messageAt: new Date(input.timestamp * 1000),
+        decision: "accept", mappingId, text, status: "done",
+      });
+      if (created) {
+        let answer = "";
+        try { answer = await deps.digestApproval.handleCommand({ mapping, text }); }
+        catch (err) { console.error("[digest] approval not handled", err instanceof Error ? err.name : "error"); answer = "Sorry, I couldn't record that. Please use the tracker page."; }
+        if (answer) {
+          await store.insertOutboxIfAbsent({
+            inboundId: "digack:" + row.id, mappingId: "digapr:" + mapping.id, waGroup: APPROVAL_GROUP, recipientPhone: mapping.phoneE164,
+            recipientLid: null, text: answer.slice(0, MAX_REPLY_CHARS), expiresAt: new Date(deps.now().getTime() + APPROVAL_ACK_TTL_MS),
+          }).catch(() => undefined);
+        }
+      }
+      return { decision: row.decision, jobId: null };
     }
     const { row, created } = await store.insertInbound({
       waMessageId: input.messageId,
@@ -359,8 +391,14 @@ export function createBridgeService(deps: BridgeDeps) {
     if (row.waGroup === OTP_GROUP || row.inboundId.startsWith("otp:") || row.mappingId.startsWith("otp:")) return false; // half-marked rows never take the normal path
     if (isJobNoticeRow(row)) return reauthorizeJobNotice(row);
     if (isJobNoticeMarked(row)) return false;
-    if (isDigestRow(row)) return !!deps.otpUser && !!deps.digestPolicy && reauthorizeDigestRow(row, { policy: deps.digestPolicy, loadUser: deps.otpUser, now: deps.now() });
+    if (isDigestRow(row)) return !!deps.otpUser && !!deps.digestPolicy && !!deps.digestDrafts && reauthorizeDigestRow(row, { policy: deps.digestPolicy, loadUser: deps.otpUser, drafts: deps.digestDrafts, now: deps.now() });
     if (isDigestMarked(row)) return false;
+    if (isApprovalRow(row)) {
+      return !!deps.digestPolicy && !!deps.digestDrafts && reauthorizeApprovalRow(row, {
+        policy: deps.digestPolicy, findMapping: (id) => deps.senders.findById(id), loadUser: (id) => deps.senders.loadUser(id), drafts: deps.digestDrafts, now: deps.now(),
+      });
+    }
+    if (isApprovalMarked(row)) return false;
     try {
       const m = await deps.senders.findById(row.mappingId);
       if (!m || !m.enabled || m.aiPaused) return false;

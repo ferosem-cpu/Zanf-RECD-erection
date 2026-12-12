@@ -1914,3 +1914,32 @@ model VendorFile {
   @@index([workOrderId])
   @@index([vendorId])
 }
+
+/// Daily customer WhatsApp summary awaiting the approver (services/customerWaDigestApproval.ts). One per customer per
+/// IST day. Nothing reaches the customer's portal users until status is "approved". recipients = JSON array of
+/// { userId, name, scope, phoneE164, text }. No foreign key: a customer deleted later leaves the audit row.
+model CustomerWaDigestDraft {
+  id                String    @id @default(cuid())
+  customerId        String
+  customerName      String
+  /// IST calendar day, YYYYMMDD
+  day               String
+  /// 4-character code the approver replies with ("YES K7QD")
+  code              String
+  /// pending | approved | skipped (pending past expiresAt is shown as expired)
+  status            String    @default("pending")
+  approverPhone     String
+  approverMappingId String
+  recipients        Json
+  expiresAt         DateTime
+  decidedAt         DateTime?
+  /// whatsapp | tracker
+  decidedVia        String?
+  decidedByUserId   String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([customerId, day])
+  @@unique([day, code])
+  @@index([status, day])
+}

@@ -33,6 +33,7 @@ import { agentTestRouter } from "./routes/agentTest";
 import { agentProvidersRouter } from "./routes/agentProviders";
 import { whatsappMappingsRouter } from "./routes/whatsappMappings";
 import { customerWaDigestCronRouter, whatsappBridgeRouter } from "./services/whatsappBridgeProd";
+import { customerWaDigestDraftsRouter } from "./services/customerWaDigestProd";
 import { agentConversationsRouter } from "./routes/agentConversations";
 import { agentCronRouter } from "./routes/agentCron";
 import { backupRouter } from "./routes/backup";
@@ -108,6 +109,7 @@ if (process.env.NODE_ENV !== "production") {
 }
 app.use("/agent", agentProvidersRouter);
 app.use("/whatsapp/mappings", whatsappMappingsRouter);
+app.use("/whatsapp/digests", customerWaDigestDraftsRouter);
 app.use("/agent", agentConversationsRouter);
 app.use("/agent", agentCronRouter);
 app.use("/agent", voiceRetentionCronRouter);

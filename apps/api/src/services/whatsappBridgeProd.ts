@@ -20,7 +20,7 @@ import { parseVendorWaPolicy, vendorWaAllowed } from "./vendorWaPolicy";
 import { isVendorAccessBlocked } from "../lib/authPolicy";
 import type { OtpUserLoader } from "./whatsappBridge";
 import { createJobNoticeQueue, type JobNoticeData, type JobNoticeRecd } from "./vendorJobWhatsapp";
-import { createProdDigestRunner, digestPolicyNow } from "./customerWaDigestProd";
+import { createProdDigestRunner, digestApprovalService, digestPolicyNow, prismaDraftStore } from "./customerWaDigestProd";
 import { createCustomerWaDigestCronRouter } from "../routes/customerWaDigestCron";
 
 /** Sign-in code recipient, from the database row only. */
@@ -101,6 +101,8 @@ export const whatsappBridgeService = createBridgeService({
   vendorWaAllowed: vendorWaAllowedNow,
   jobForNotice,
   digestPolicy: digestPolicyNow,
+  digestDrafts: prismaDraftStore,
+  digestApproval: digestApprovalService,
   openTurn: openWhatsappTurn,
   runTurn: runAgentTurn,
   buildSystemPrompt: ({ group }) => buildWhatsappSystemPrompt(new Date(), group === "customer"),

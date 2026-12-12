@@ -21,6 +21,7 @@ import AgentProvidersSettings from "@/components/AgentProvidersSettings";
 import AgentVisibilitySettings from "@/components/AgentVisibilitySettings";
 import BackupSettings from "@/components/BackupSettings";
 import WhatsappMappingsSettings from "@/components/WhatsappMappingsSettings";
+import WhatsappDigestsLink from "@/components/WhatsappDigestsLink";
 
 export default function SettingsPage() {
   const [activeTheme, setActiveTheme] = useState("slate");
@@ -496,6 +497,7 @@ export default function SettingsPage() {
       <AgentProvidersSettings />
       <AgentVisibilitySettings />
       <WhatsappMappingsSettings />
+      <WhatsappDigestsLink />
       <BackupSettings />
 
       <section className="card p-4 sm:p-6">

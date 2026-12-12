@@ -10,19 +10,22 @@
  *   CUSTOMER_WA_DIGEST_CUSTOMERS  comma list of customer ids (empty = nobody)
  *   CUSTOMER_WA_DIGEST_TEST_USERS optional comma list of user ids. When set, test mode: each listed customer's full
  *                                 summary goes ONLY to these users, never to the customer's own portal users.
+ *   CUSTOMER_WA_DIGEST_APPROVER_PHONE  +91... number of the Super Admin who approves each day's summary. Required:
+ *                                 without it nothing is drafted. Nothing reaches a customer until that person
+ *                                 approves (services/customerWaDigestApproval.ts).
  * Sends are held to the IST window 09:00-20:00 (a row that is not sent by 20:00 expires instead of going out at night).
  *
  * Marker row: waGroup "custdigest", inboundId "digest:<customerId>:<userId>:<YYYYMMDD>", mappingId "digest:<userId>".
  * The recipient number only ever comes from the user's own row. Nothing here logs a number or a text. */
 import { statusDisplayLabel } from "@recd/shared";
 import type { NewOutbox, OtpUserLoader } from "./whatsappBridge";
+import { approvalRequestRow, buildApprovalText, digestRowApproved, newDraftCode, type DraftRecipient, type DraftStore, type NewDraft } from "./customerWaDigestApproval";
 
 export const DIGEST_GROUP = "custdigest";
 export const DIGEST_WINDOW_MS = 24 * 60 * 60_000;
 /** Hours (IST) in which a summary may be handed to the bridge. */
 export const DIGEST_SEND_FROM_HOUR_IST = 9;
 export const DIGEST_SEND_UNTIL_HOUR_IST = 20;
-export const DIGEST_TTL_MS = 3 * 60 * 60_000;
 export const DIGEST_MAX_SITES = 12;
 export const DIGEST_MAX_ROWS_PER_RUN = 40;
 const ID = /^[A-Za-z0-9_-]{1,60}$/;
@@ -30,7 +33,7 @@ const IST_MS = 5.5 * 3600_000;
 
 // ---------- policy ----------
 
-export interface DigestPolicy { enabled: boolean; customers: ReadonlySet<string>; testUsers: ReadonlySet<string> }
+export interface DigestPolicy { enabled: boolean; customers: ReadonlySet<string>; testUsers: ReadonlySet<string>; approverPhone: string | null }
 const idList = (raw: string | undefined) => new Set((raw ?? "").split(",").map((s) => s.trim()).filter((s) => ID.test(s)));
 
 export function parseDigestPolicy(env: Record<string, string | undefined>): DigestPolicy {
@@ -38,6 +41,7 @@ export function parseDigestPolicy(env: Record<string, string | undefined>): Dige
     enabled: (env.CUSTOMER_WA_DIGEST_ENABLED ?? "").trim().toLowerCase() === "true",
     customers: idList(env.CUSTOMER_WA_DIGEST_CUSTOMERS),
     testUsers: idList(env.CUSTOMER_WA_DIGEST_TEST_USERS),
+    approverPhone: /^\+\d{10,15}$/.test((env.CUSTOMER_WA_DIGEST_APPROVER_PHONE ?? "").trim()) ? env.CUSTOMER_WA_DIGEST_APPROVER_PHONE!.trim() : null,
   };
 }
 export const digestOnFor = (p: DigestPolicy, customerId: string) => p.enabled && p.customers.has(customerId);
@@ -133,11 +137,12 @@ export const eligiblePortalUser = (u: Awaited<ReturnType<OtpUserLoader>>, custom
 export const eligibleTestUser = (u: Awaited<ReturnType<OtpUserLoader>>, userId: string, p: DigestPolicy): u is LoadedUser & { phoneE164: string } =>
   !!u && u.isActive && !!u.phoneE164 && p.testUsers.has(userId);
 
-/** Poll/claim re-check: switch on for the customer, inside the send window, same day, and the recipient still qualifies
- * with the same number (test users in test mode, the customer's own portal users otherwise). */
+/** Poll/claim re-check: switch on for the customer, inside the send window, same day, the recipient still qualifies
+ * with the same number (test users in test mode, the customer's own portal users otherwise), and that day's approved
+ * draft lists this user, number and exact text. */
 export async function reauthorizeDigestRow(
-  row: { waGroup: string; inboundId: string; mappingId: string; recipientPhone: string; recipientLid: string | null },
-  deps: { policy: () => DigestPolicy; loadUser: OtpUserLoader; now: Date },
+  row: { waGroup: string; inboundId: string; mappingId: string; recipientPhone: string; recipientLid: string | null; text?: string | null },
+  deps: { policy: () => DigestPolicy; loadUser: OtpUserLoader; drafts: Pick<DraftStore, "findApproved">; now: Date },
 ): Promise<boolean> {
   try {
     if (!isDigestRow(row) || row.recipientLid) return false;
@@ -146,7 +151,8 @@ export async function reauthorizeDigestRow(
     if (!digestOnFor(p, parts.customerId) || !inSendWindow(deps.now) || istDayKey(deps.now) !== parts.day) return false;
     const u = await deps.loadUser(parts.userId);
     const ok = isTestMode(p) ? eligibleTestUser(u, parts.userId, p) : eligiblePortalUser(u, parts.customerId);
-    return ok && u!.phoneE164 === row.recipientPhone;
+    if (!ok || u!.phoneE164 !== row.recipientPhone) return false;
+    return await digestRowApproved(deps.drafts, { recipientPhone: row.recipientPhone, text: row.text ?? null }, parts);
   } catch {
     return false;
   }
@@ -164,41 +170,55 @@ export interface DigestCustomerData {
 export interface DigestDeps {
   policy: () => DigestPolicy;
   loadCustomer: (customerId: string, from: Date, to: Date) => Promise<DigestCustomerData | null>;
-  /** Active customer users of the customer: id and location. Eligibility is re-decided from loadUser. */
-  portalUsers: (customerId: string) => Promise<{ id: string; locationId: string | null }[]>;
+  /** Active customer users of the customer: id, name and location. Eligibility is re-decided from loadUser. */
+  portalUsers: (customerId: string) => Promise<{ id: string; name?: string; locationId: string | null; locationName?: string | null }[]>;
   loadUser: OtpUserLoader;
+  /** The approver's sender mapping on CUSTOMER_WA_DIGEST_APPROVER_PHONE, only if it is enabled, unpaused and belongs to an
+   * active Super Admin; null otherwise (then nothing is drafted). */
+  approver: (phoneE164: string) => Promise<{ mappingId: string; phoneE164: string } | null>;
+  drafts: Pick<DraftStore, "create">;
+  /** Queues the approval request to the approver (never a customer message). */
   insert: (row: NewOutbox) => Promise<void>;
   portalBase: string;
+  trackerBase: string;
+  newCode?: () => string;
   now?: () => Date;
 }
 export interface DigestPreview { customerId: string; userId: string; phoneE164: string; text: string }
-export interface DigestRunResult { enabled: boolean; testMode: boolean; customers: number; queued: number; skipped: number; previews?: DigestPreview[] }
+export interface DigestRunResult { enabled: boolean; testMode: boolean; customers: number; drafts: number; queued: number; skipped: number; noApprover?: boolean; previews?: DigestPreview[] }
 
-/** Builds each recipient's summary. With dryRun the rows are returned as previews and nothing is queued. */
+/** Builds each recipient's summary, saves it as that day's draft for the customer and asks the approver. No customer
+ * message is queued here. With dryRun the texts are returned as previews and nothing is saved or queued. */
 export function createDigestRunner(deps: DigestDeps) {
   return async function runDigest(opts: { dryRun?: boolean; customerIds?: string[] } = {}): Promise<DigestRunResult> {
     const now = (deps.now ?? (() => new Date()))();
     const p = deps.policy();
-    const res: DigestRunResult = { enabled: p.enabled, testMode: isTestMode(p), customers: 0, queued: 0, skipped: 0, ...(opts.dryRun ? { previews: [] } : {}) };
+    const res: DigestRunResult = { enabled: p.enabled, testMode: isTestMode(p), customers: 0, drafts: 0, queued: 0, skipped: 0, ...(opts.dryRun ? { previews: [] } : {}) };
     // A dry run may name customers that are not switched on; a real run only ever covers switched-on customers.
     const customers = opts.dryRun && opts.customerIds ? opts.customerIds.filter((c) => ID.test(c)) : p.enabled ? [...p.customers] : [];
     if (!opts.dryRun && !inSendWindow(now)) return res;
+    let approver: { mappingId: string; phoneE164: string } | null = null;
+    if (!opts.dryRun && customers.length) {
+      approver = p.approverPhone ? await deps.approver(p.approverPhone) : null;
+      if (!approver || approver.phoneE164 !== p.approverPhone) { res.noApprover = true; return res; }
+    }
     const from = new Date(now.getTime() - DIGEST_WINDOW_MS);
     const day = istDayKey(now);
-    const expiresAt = new Date(Math.min(now.getTime() + DIGEST_TTL_MS, sendWindowEnd(now).getTime()));
-    let rows = 0;
-    for (const customerId of customers) {
+    const expiresAt = sendWindowEnd(now);
+    for (const customerId of customers.slice(0, DIGEST_MAX_ROWS_PER_RUN)) {
       const data = await deps.loadCustomer(customerId, from, now);
       if (!data) continue;
       res.customers++;
       const changes = changesFrom(data.sites, data.inWindow, data.priorLatest);
       if (!changes.length) continue;
       const seen = new Set<string>();
-      const recipients: { id: string; changes: SiteChange[]; test: boolean }[] = isTestMode(p)
-        ? [...p.testUsers].map((id) => ({ id, changes, test: true }))
-        : (await deps.portalUsers(customerId)).map((u) => ({ id: u.id, changes: visibleTo(changes, u.locationId), test: false }));
+      const users = isTestMode(p) ? [] : await deps.portalUsers(customerId);
+      const recipients: { id: string; name: string; scope: string; changes: SiteChange[]; test: boolean }[] = isTestMode(p)
+        ? [...p.testUsers].map((id) => ({ id, name: "Test user", scope: "test", changes, test: true }))
+        : users.map((u) => ({ id: u.id, name: u.name?.trim() || "Portal user", scope: u.locationId === null ? "all sites" : (u.locationName?.trim() || "one location"), changes: visibleTo(changes, u.locationId), test: false }));
+      const out: DraftRecipient[] = [];
       for (const r of recipients) {
-        if (!ID.test(r.id) || !r.changes.length) { res.skipped++; continue; }
+        if (!ID.test(r.id) || !r.changes.length || out.length >= DIGEST_MAX_ROWS_PER_RUN) { res.skipped++; continue; }
         const u = await deps.loadUser(r.id);
         const ok = r.test ? eligibleTestUser(u, r.id, p) : eligiblePortalUser(u, customerId);
         const phone = ok ? u?.phoneE164 : null;
@@ -206,14 +226,18 @@ export function createDigestRunner(deps: DigestDeps) {
         seen.add(phone);
         const text = buildDigestText({ customerName: data.customerName, day: now, changes: r.changes, portalBase: deps.portalBase, test: r.test });
         if (opts.dryRun) { res.previews!.push({ customerId, userId: r.id, phoneE164: phone, text }); continue; }
-        if (rows >= DIGEST_MAX_ROWS_PER_RUN) { res.skipped++; continue; }
-        await deps.insert({
-          inboundId: "digest:" + customerId + ":" + r.id + ":" + day, mappingId: "digest:" + r.id, waGroup: DIGEST_GROUP,
-          recipientPhone: phone, recipientLid: null, text, expiresAt,
-        });
-        rows++;
-        res.queued++;
+        out.push({ userId: r.id, name: r.name, scope: r.scope, phoneE164: phone, text });
       }
+      if (opts.dryRun || !out.length || !approver) continue;
+      const draft: NewDraft = {
+        customerId, customerName: data.customerName, day, code: (deps.newCode ?? newDraftCode)(),
+        approverPhone: approver.phoneE164, approverMappingId: approver.mappingId, recipients: out, expiresAt,
+      };
+      const { draft: saved, created } = await deps.drafts.create(draft);
+      if (!created) continue; // already drafted today: one request per customer per day
+      res.drafts++;
+      await deps.insert(approvalRequestRow(saved, buildApprovalText(saved, deps.trackerBase)));
+      res.queued++;
     }
     return res;
   };
