@@ -364,7 +364,7 @@ export default function InvoiceDetailPage() {
         </div>
       )}
 
-      {canManage && (inv.archivedAt || inv.status === "cancelled" || inv.settledVia?.status === "paid") && (
+      {canManage && (inv.archivedAt || inv.status === "cancelled" || (inv.docType === "tax_invoice" && inv.status === "paid") || inv.settledVia?.status === "paid") && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm" data-testid="invoice-archive">
           <span className="text-gray-700">
             {inv.archivedAt ? `Archived on ${formatDate(inv.archivedAt)} - hidden from the Invoices list.` : "This invoice can be archived to keep the Invoices list short."}

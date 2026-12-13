@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { settledViaTaxInvoice, convertedTargetSelect } from "../services/proformaView";
-import { closeSitesForInvoices } from "../services/paidSiteClose";
+import { closeSitesForInvoices, syncTaxInvoiceArchiveSafe } from "../services/paidSiteClose";
 import { Prisma } from "@prisma/client";
 import {
   PERMISSION_KEY,
@@ -358,6 +358,8 @@ invoicesRouter.put("/:id", requirePermission(PERMISSION_KEY.MANAGE_INVOICES), as
 
     return updated;
   });
+  // Changed line items can move a paid tax invoice back to partly paid (or the other way).
+  await syncTaxInvoiceArchiveSafe(prisma, [id], req.auth!.userId);
   res.json(invoice);
 });
 
@@ -478,7 +480,7 @@ invoicesRouter.put("/:id/order", requirePermission(PERMISSION_KEY.MANAGE_INVOICE
   res.json({ id, orderId: raw, orderNumber });
 });
 
-/** Archive an invoice: a cancelled invoice, or a proforma whose tax invoice is fully paid. */
+/** Archive an invoice: a cancelled invoice, a fully paid tax invoice, or a proforma whose tax invoice is fully paid. */
 invoicesRouter.post("/:id/archive", requirePermission(PERMISSION_KEY.MANAGE_INVOICES), async (req: AuthenticatedRequest, res) => {
   const id = asString(req.params.id);
   const inv = await prisma.invoice.findUnique({
@@ -488,9 +490,12 @@ invoicesRouter.post("/:id/archive", requirePermission(PERMISSION_KEY.MANAGE_INVO
   if (!inv) return res.status(404).json({ error: "Invoice not found" });
   if (inv.archivedAt) return res.status(409).json({ error: "This invoice is already archived." });
   const settled = inv.docType === INVOICE_DOC_TYPE.PROFORMA ? settledViaTaxInvoice(inv.convertedTo) : null;
-  const allowed = inv.status === INVOICE_STATUS.CANCELLED || (settled != null && settled.status === INVOICE_STATUS.PAID);
+  const allowed =
+    inv.status === INVOICE_STATUS.CANCELLED ||
+    (inv.docType === INVOICE_DOC_TYPE.TAX_INVOICE && inv.status === INVOICE_STATUS.PAID) ||
+    (settled != null && settled.status === INVOICE_STATUS.PAID);
   if (!allowed) {
-    return res.status(409).json({ error: "Only a cancelled invoice, or a proforma whose tax invoice is fully paid, can be archived." });
+    return res.status(409).json({ error: "Only a cancelled invoice, a fully paid tax invoice, or a proforma whose tax invoice is fully paid, can be archived." });
   }
   const updated = await prisma.invoice.update({ where: { id }, data: { archivedAt: new Date(), archivedById: req.auth!.userId }, select: { id: true, archivedAt: true } });
   res.json(updated);
@@ -839,6 +844,8 @@ invoicesRouter.delete(
       });
       return updatedInvoice;
     });
+    // A paid tax invoice that loses its payment comes back out of the archive.
+    await syncTaxInvoiceArchiveSafe(prisma, [id], req.auth!.userId);
     res.json(updated);
   },
 );

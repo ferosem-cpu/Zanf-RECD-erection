@@ -11,13 +11,15 @@ test("only an account with a vendor gets a scope", () => {
   }
 });
 
-test("jobs: own vendor, never drafts", () => {
-  assert.deepEqual(jobWhere(A), { vendorId: "vA", status: { not: "draft" } });
+const OPEN_SITE = { archivedAt: null, currentStage: { key: { notIn: ["commissioned", "customer_signoff"] } } };
+
+test("jobs: own vendor, never drafts, never on a finished or archived site", () => {
+  assert.deepEqual(jobWhere(A), { vendorId: "vA", status: { not: "draft" }, site: OPEN_SITE });
 });
 
-test("sites: assigned to the vendor; the timeline also covers sites with a visible job", () => {
-  assert.deepEqual(siteWhere(A), { vendorId: "vA" });
-  assert.deepEqual(timelineSiteWhere(A), { OR: [{ vendorId: "vA" }, { workOrders: { some: { vendorId: "vA", status: { not: "draft" } } } }] });
+test("sites: assigned to the vendor and still open; the timeline also covers sites with a visible job", () => {
+  assert.deepEqual(siteWhere(A), { vendorId: "vA", ...OPEN_SITE });
+  assert.deepEqual(timelineSiteWhere(A), { OR: [{ vendorId: "vA", ...OPEN_SITE }, { workOrders: { some: { vendorId: "vA", status: { not: "draft" }, site: OPEN_SITE } } }] });
 });
 
 test("RFQs: invited and actually sent; quotes: own only; files: own, or staff documents on a visible RFQ", () => {

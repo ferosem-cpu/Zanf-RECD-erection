@@ -3,7 +3,7 @@
  * from here, so isolation is never UI-only. A record outside the scope is answered with 404.
  * Mirrors services/portalScope.ts.
  */
-import { BILL_STATUS, RFQ_STATUS, VENDOR_FILE_KIND, WORK_ORDER_STATUS } from "@recd/shared";
+import { BILL_STATUS, RFQ_STATUS, STAGE_KEY, VENDOR_FILE_KIND, WORK_ORDER_STATUS } from "@recd/shared";
 
 export interface VendorScope {
   vendorId: string;
@@ -20,10 +20,17 @@ export function vendorScopeOf(auth: { userId: string; vendorId?: string | null; 
   return { vendorId: auth.vendorId, userId: auth.userId };
 }
 
-/** Vendors never see staff drafts. */
-export const jobWhere = (s: VendorScope) => ({ vendorId: s.vendorId, status: { not: WORK_ORDER_STATUS.DRAFT as string } });
+/**
+ * A finished site is the end of the vendor's work there: Commissioned or Customer sign-off (the business rule's
+ * "closed", HANDOVER section 7), or archived. Vendors no longer see such a site or its jobs.
+ */
+export const FINISHED_SITE_STAGE_KEYS: string[] = [STAGE_KEY.COMMISSIONED, STAGE_KEY.CUSTOMER_SIGNOFF];
+export const openSiteWhere = () => ({ archivedAt: null, currentStage: { key: { notIn: FINISHED_SITE_STAGE_KEYS } } });
 
-export const siteWhere = (s: VendorScope) => ({ vendorId: s.vendorId });
+/** Vendors never see staff drafts, nor jobs on a finished or archived site. */
+export const jobWhere = (s: VendorScope) => ({ vendorId: s.vendorId, status: { not: WORK_ORDER_STATUS.DRAFT as string }, site: openSiteWhere() });
+
+export const siteWhere = (s: VendorScope) => ({ vendorId: s.vendorId, ...openSiteWhere() });
 
 /** Sites whose timeline the vendor may read: assigned to it, or carrying one of its visible jobs. */
 export const timelineSiteWhere = (s: VendorScope) => ({ OR: [siteWhere(s), { workOrders: { some: jobWhere(s) } }] });

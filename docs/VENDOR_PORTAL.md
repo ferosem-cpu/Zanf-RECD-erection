@@ -55,13 +55,23 @@ although the vendor portal pages still hide them.
   12 h TTL; not counted against the sign-in code limits. Poll and claim re-check the engineer, the number, the policy
   and that the job is still that vendor's and not draft/cancelled; otherwise the row is discarded.
 - Code: `services/vendorJobWhatsapp.ts`, `queueVendorJobNotice` in `services/whatsappBridgeProd.ts`; test `vendorJobWhatsapp`.
-- Assigning a whole site to a vendor (`/sites/:id/assign-vendor`) without a job sends no WhatsApp.
+- Assigning a site to a new vendor (`/sites/:id/assign-vendor`) creates that vendor's job on it (Dec 2026,
+  `services/siteVendorJob.ts`): status assigned, task type installation, title "Installation of RECD - <site>",
+  the site's engineer as assignee only if that person belongs to the vendor, same `WO-YYYY-NNNNN` number and first
+  status event as POST /work-orders. It then sends the job notices above in place of the "site assigned" e-mail.
+  No job when the site is finished or archived, or the vendor already has a job there that is not cancelled;
+  then the old "site assigned" e-mail goes out as before and no WhatsApp.
+- Sites given to a vendor before this change: `apps/api/scripts/backfillSiteVendorJobs.ts` (dry run by default;
+  `--apply`, optional `--notify`).
 
 ## Scope rules (all in `services/vendorScope.ts`; out of scope = 404)
 | Record | A vendor sees |
 |---|---|
-| Jobs (WorkOrder) | its own `vendorId`, never drafts |
-| Sites / timeline | assigned to it, or carrying one of its visible jobs; another vendor's comments are blanked |
+| Jobs (WorkOrder) | its own `vendorId`, never drafts, never on a finished site (below) |
+| Sites / timeline | assigned to it and open, or carrying one of its visible jobs; another vendor's comments are blanked |
+
+A finished site is one whose current stage is Commissioned or Customer sign-off, or that is archived. Its jobs and
+timeline drop out of the vendor portal (404), whatever the job's own status (Dec 2026, `openSiteWhere`).
 | RFQs | invited **and** actually sent; own quote, own revisions, own files, staff RFQ documents |
 | Bills / payments | the Supplier linked to the vendor (`Supplier.vendorId`); deleted bills never |
 | Files | own uploads, or staff documents on a visible RFQ |

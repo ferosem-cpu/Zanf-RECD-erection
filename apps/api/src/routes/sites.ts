@@ -28,6 +28,8 @@ import { send as sendNotification } from "../services/notifications/notification
 import { asString, asOptionalString } from "../lib/params";
 import { createDriveFolder, getDriveFolderId } from "../lib/googleDrive";
 import { recordStageEvent } from "../services/siteStage";
+import { ensureSiteVendorJob } from "../services/siteVendorJob";
+import { noticeAssigned } from "../services/vendorJobNotice";
 import { siteFinished, orderPayment } from "../services/siteArchive";
 
 export const sitesRouter = Router();
@@ -380,17 +382,27 @@ sitesRouter.post("/:id/assign-vendor", requirePermission(PERMISSION_KEY.MANAGE_V
 
   const data: Record<string, unknown> = { vendorId: parsed.data.vendorId };
   if (parsed.data.assignedEngineerId !== undefined) data.assignedEngineerId = parsed.data.assignedEngineerId;
+  const newVendorId = parsed.data.vendorId && parsed.data.vendorId !== site.vendorId ? parsed.data.vendorId : null;
 
-  const updated = await prisma.site.update({
-    where: { id: siteId },
-    data,
-    include: { vendor: true, assignedEngineer: true },
+  // A newly given vendor also gets the site's job (vendor.zanf.org lists jobs), unless the site is finished or
+  // already carries a live job of that vendor. Same transaction, so a site never lands with a vendor but no job.
+  const { updated, job } = await prisma.$transaction(async (tx) => {
+    const updated = await tx.site.update({
+      where: { id: siteId },
+      data,
+      include: { vendor: true, assignedEngineer: true, currentStage: { select: { key: true } } },
+    });
+    const job = newVendorId ? await ensureSiteVendorJob(tx, { site: updated, vendorId: newVendorId, createdById: req.auth!.userId }) : null;
+    return { updated, job };
   });
 
-  // Notify the vendor's engineers a new site landed in their queue - a newly-assigned vendor
-  // (as opposed to a no-op re-save or a clear-to-unassigned) is the only case worth emailing.
-  if (parsed.data.vendorId && parsed.data.vendorId !== site.vendorId) {
-    const vendorMembers = await prisma.user.findMany({ where: { vendorId: parsed.data.vendorId } });
+  if (job && newVendorId) {
+    // The job notice names the site, so it replaces the "site assigned" e-mail.
+    await noticeAssigned(newVendorId, job);
+  } else if (newVendorId) {
+    // Notify the vendor's engineers a new site landed in their queue - a newly-assigned vendor
+    // (as opposed to a no-op re-save or a clear-to-unassigned) is the only case worth emailing.
+    const vendorMembers = await prisma.user.findMany({ where: { vendorId: newVendorId } });
     await Promise.all(
       vendorMembers.map((member) =>
         sendNotification({
