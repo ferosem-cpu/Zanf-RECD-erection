@@ -98,12 +98,48 @@ export async function archiveSettledProformas(db: PrismaClient, taxInvoiceIds: s
   return r.count;
 }
 
-/** After payments change: archive settled PIs, then close the site of every order these invoices
- *  belong to. Never throws. */
+/**
+ * Keep a tax invoice's archive flag in step with its payment status (Ferose, 13 Dec 2026: "I want
+ * tax invoices also getting into archive if they are already paid"):
+ * - a fully paid tax invoice among these ids is archived;
+ * - an archived tax invoice among these ids that is no longer paid (a payment removed or edited, a
+ *   credit note cancelled, line items changed) and is not cancelled comes back to the Invoices list,
+ *   so money still owed is never hidden in the archive. A cancelled one stays where it is.
+ * Returns how many were archived and restored.
+ */
+export async function syncTaxInvoiceArchive(
+  db: PrismaClient,
+  invoiceIds: string[],
+  userId: string,
+): Promise<{ archived: number; restored: number }> {
+  if (invoiceIds.length === 0) return { archived: 0, restored: 0 };
+  const archived = await db.invoice.updateMany({
+    where: { id: { in: invoiceIds }, docType: "tax_invoice", status: "paid", archivedAt: null },
+    data: { archivedAt: new Date(), archivedById: userId },
+  });
+  const restored = await db.invoice.updateMany({
+    where: { id: { in: invoiceIds }, docType: "tax_invoice", status: { notIn: ["paid", "cancelled"] }, archivedAt: { not: null } },
+    data: { archivedAt: null, archivedById: null },
+  });
+  return { archived: archived.count, restored: restored.count };
+}
+
+/** Same as syncTaxInvoiceArchive, for routes that change a payment status without closing sites. Never throws. */
+export async function syncTaxInvoiceArchiveSafe(db: PrismaClient, invoiceIds: string[], userId: string): Promise<void> {
+  try {
+    await syncTaxInvoiceArchive(db, invoiceIds, userId);
+  } catch (err) {
+    console.error("[paidSiteClose] tax invoice archive sync failed", err);
+  }
+}
+
+/** After payments change: archive settled PIs and paid tax invoices, then close the site of every
+ *  order these invoices belong to. Never throws. */
 export async function closeSitesForInvoices(db: PrismaClient, invoiceIds: string[], userId: string): Promise<void> {
   try {
     if (invoiceIds.length === 0) return;
     await archiveSettledProformas(db, invoiceIds, userId);
+    await syncTaxInvoiceArchive(db, invoiceIds, userId);
     const sites = await db.site.findMany({
       where: { archivedAt: null, order: { invoices: { some: { id: { in: invoiceIds } } } } },
       select: { id: true },

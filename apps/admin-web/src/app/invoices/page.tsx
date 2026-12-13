@@ -173,7 +173,7 @@ export default function InvoicesPage() {
           </h1>
           <p className="mt-1 text-sm text-gray-500">
             {showArchived
-              ? "Cancelled invoices and proformas whose tax invoice is fully paid."
+              ? "Cancelled invoices, fully paid tax invoices, and proformas whose tax invoice is fully paid."
               : "Proforma and tax invoices with payment status."}
           </p>
         </div>
