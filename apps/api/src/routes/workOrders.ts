@@ -20,6 +20,8 @@ import {
   notifyVendorMembers,
 } from "../services/vendorJobs";
 import { VENDOR_MOVES } from "../services/vendorJobMoves";
+import { jobNotice, noticeAssigned, whatsappJobNotice } from "../services/vendorJobNotice";
+import { newWorkOrderNumber } from "../services/siteVendorJob";
 import { fileView, sendVendorFile } from "../services/vendorFiles";
 import { deleteFiles, getFile, putFile } from "../lib/portalStorage";
 
@@ -70,25 +72,6 @@ function hiddenFromVendor(req: AuthenticatedRequest, workOrder: { vendorId?: str
 function sendRuleError(res: Response, err: unknown): void {
   if (!(err instanceof JobRuleError)) throw err;
   res.status(err.status).json({ error: err.message });
-}
-
-const jobNotice = (w: { workOrderNumber: string; title: string }) => ({ workOrderNumber: w.workOrderNumber, title: w.title });
-
-async function noticeAssigned(vendorId: string, w: { id: string; workOrderNumber: string; title: string; dueDate?: Date | null; site?: any }) {
-  await notifyVendorMembers(prisma, sendNotification, vendorId, "vendor_job_assigned", {
-    ...jobNotice(w),
-    siteName: w.site?.companyName || w.site?.address || "",
-    dueDate: w.dueDate ? new Date(w.dueDate).toISOString() : null,
-  });
-  await whatsappJobNotice(w.id);
-}
-
-/** WhatsApp "new job" to the vendor's engineers (skipped for drafts and when vendor WhatsApp is switched off). Best effort. */
-async function whatsappJobNotice(workOrderId: string): Promise<void> {
-  try {
-    const { queueVendorJobNotice } = await import("../services/whatsappBridgeProd");
-    await queueVendorJobNotice(workOrderId);
-  } catch (err) { console.error("[vendor-wa] job notice failed", err instanceof Error ? err.name : "error"); }
 }
 
 workOrdersRouter.get(
@@ -179,7 +162,7 @@ workOrdersRouter.post("/", requirePermission(PERMISSION_KEY.MANAGE_WORK_ORDERS),
   if (!site) return res.status(404).json({ error: "Site not found" });
 
   const { vendorId, assignedToId } = parsed.data;
-  const workOrderNumber = `WO-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
+  const workOrderNumber = newWorkOrderNumber();
   // A job given to a vendor or a person is live at once; otherwise it is a staff draft.
   const status = vendorId || assignedToId ? WORK_ORDER_STATUS.ASSIGNED : WORK_ORDER_STATUS.DRAFT;
   const data = {
