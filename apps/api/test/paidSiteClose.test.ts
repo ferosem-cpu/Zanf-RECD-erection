@@ -1,7 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Prisma } from "@prisma/client";
-import { decideClose, closeSiteIfPaid, archiveSettledProformas } from "../src/services/paidSiteClose";
+import {
+  decideClose,
+  closeSiteIfPaid,
+  archiveSettledProformas,
+  syncTaxInvoiceArchive,
+  syncTaxInvoiceArchiveSafe,
+  closeSitesForInvoices,
+} from "../src/services/paidSiteClose";
 import { settledViaTaxInvoice } from "../src/services/proformaView";
 
 test("decideClose: fully paid + finished -> sign-off and archive", () => {
@@ -109,4 +116,49 @@ test("converted PI is shown through its tax invoice; cancelled tax invoice -> PI
   assert.equal(v!.balance.toString(), "0");
   assert.equal(settledViaTaxInvoice({ id: "x", invoiceNumber: "INV/1", status: "cancelled", total: D(1), paymentAllocations: [], creditNotes: [] }), null);
   assert.equal(settledViaTaxInvoice(null), null);
+});
+
+test("syncTaxInvoiceArchive archives paid tax invoices and restores unpaid ones", async () => {
+  const calls: any[] = [];
+  const db: any = { invoice: { updateMany: async (a: any) => { calls.push(a); return { count: calls.length === 1 ? 2 : 1 }; } } };
+  assert.deepEqual(await syncTaxInvoiceArchive(db, ["t1", "t2", "t3"], "u1"), { archived: 2, restored: 1 });
+  const [archive, restore] = calls;
+  assert.deepEqual(archive.where, { id: { in: ["t1", "t2", "t3"] }, docType: "tax_invoice", status: "paid", archivedAt: null });
+  assert.ok(archive.data.archivedAt instanceof Date);
+  assert.equal(archive.data.archivedById, "u1");
+  // Only tax invoices that are no longer paid come back; cancelled ones and proformas are never touched.
+  assert.equal(restore.where.docType, "tax_invoice");
+  assert.deepEqual(restore.where.status, { notIn: ["paid", "cancelled"] });
+  assert.deepEqual(restore.where.archivedAt, { not: null });
+  assert.deepEqual(restore.data, { archivedAt: null, archivedById: null });
+});
+
+test("syncTaxInvoiceArchive does nothing for an empty list", async () => {
+  const db: any = { invoice: { updateMany: async () => { throw new Error("should not be called"); } } };
+  assert.deepEqual(await syncTaxInvoiceArchive(db, [], "u1"), { archived: 0, restored: 0 });
+});
+
+test("closeSitesForInvoices archives the paid tax invoice as well as its proforma", async () => {
+  const wheres: any[] = [];
+  const db: any = {
+    invoice: { updateMany: async (a: any) => { wheres.push(a.where); return { count: 1 }; } },
+    site: { findMany: async () => [] },
+  };
+  await closeSitesForInvoices(db, ["inv9"], "u1");
+  assert.equal(wheres.length, 3);
+  assert.equal(wheres[0].docType, "proforma");
+  assert.equal(wheres[1].docType, "tax_invoice");
+  assert.equal(wheres[1].status, "paid");
+  assert.equal(wheres[2].docType, "tax_invoice");
+});
+
+test("syncTaxInvoiceArchiveSafe never throws", async () => {
+  const db: any = { invoice: { updateMany: async () => { throw new Error("db down"); } } };
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    await syncTaxInvoiceArchiveSafe(db, ["t1"], "u1");
+  } finally {
+    console.error = orig;
+  }
 });
